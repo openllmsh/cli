@@ -29,7 +29,7 @@ import {
 import { join } from "node:path";
 import { CLI_VERSION, openllmDir, userHome } from "../env";
 import { requireCliApiKey } from "../onboarding";
-import { fetchModelCatalog, resolveGateway } from "./gateway";
+import { daemonPort, fetchModelCatalog, resolveGateway } from "./gateway";
 import { removeRegion, substitute, upsertRegion } from "./merge";
 import { OVERLAYS } from "./overlays";
 import { requireProviderRouting } from "./provider-preflight";
@@ -339,7 +339,12 @@ export const statusRaycast = (): number => {
   return 0;
 };
 
-const RAYCAST_USAGE = `usage: openllm raycast [uninstall|status]
+/** `openllm raycast -h`. A function so the port is the one this machine's
+ *  daemon actually uses (`daemonPort()`: env → `~/.openllm/.env` → default),
+ *  not a hard-coded default. */
+export const raycastUsage = (
+  port: number = daemonPort(),
+): string => `usage: openllm raycast [uninstall|status]
 
 Raycast runs continuously and has no per-launch config hook, so OpenLLM is
 applied to its config once:
@@ -348,12 +353,14 @@ applied to its config once:
   openllm raycast uninstall    remove exactly what apply wrote
   openllm raycast status       report whether OpenLLM is wired in
 
-The applied base URL defaults to your local daemon (127.0.0.1:8787). \`-r\`
-bakes the cloud origin instead, which tunnels subscription hops to an online
-device. Because Raycast reads the FILE (it isn't relaunched per session),
-that choice persists until the next apply — re-run to switch.
+The base URL is chosen automatically: your local daemon (127.0.0.1:${port})
+if it is running, else the cloud, which tunnels subscription hops to an online
+device. Raycast reads the FILE (it isn't relaunched per session), so that
+choice, your key and the model list stay as applied until the next run.
 
-Re-run apply after adding models or providers. Restart Raycast afterwards.
+Re-run it after adding models or providers, after starting or stopping the
+daemon, or after rotating your key. Restart Raycast afterwards. The key is
+saved in Raycast's providers file (~/.config/raycast/ai/providers.yaml).
 `;
 
 /** Dispatch for the always-on client. */
@@ -374,9 +381,9 @@ export const runRaycastCommand = async (
   if (verb === "uninstall") return uninstallRaycast();
   if (verb === "status") return statusRaycast();
   if (verb === "-h" || verb === "--help") {
-    process.stdout.write(RAYCAST_USAGE);
+    process.stdout.write(raycastUsage());
     return 0;
   }
-  process.stderr.write(`unknown raycast verb "${verb}"\n\n${RAYCAST_USAGE}`);
+  process.stderr.write(`unknown raycast verb "${verb}"\n\n${raycastUsage()}`);
   return 2;
 };
