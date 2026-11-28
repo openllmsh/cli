@@ -53,7 +53,7 @@ import {
   hasIdentityConflict,
   setIdentityConflict,
 } from "./identity-state";
-import { logWarn, safeDiagnosticMessage } from "./logger";
+import { logInfo, logWarn, safeDiagnosticMessage } from "./logger";
 import { clearPlanCache } from "./plan-cache";
 import { teamServeEnabled } from "./team-serve";
 
@@ -518,6 +518,57 @@ const pushIdentityConflictIfChanged = async (): Promise<void> => {
 export type TPublishIdentityResult = "ok" | "conflict" | "failed";
 
 /**
+ * Report WHY an identity publish failed, as one fixed diagnostic per class.
+ * The retry loop only says "failed", which made a box that could not reach
+ * the cloud for hours look the same as one the cloud was refusing. Fixed
+ * literals (no status digits, no error text) pass the doctor sanitizer.
+ */
+const reportIdentityPublishFailure = (
+  failure: { readonly status: number } | { readonly thrown: unknown },
+): void => {
+  if ("thrown" in failure) {
+    const err = failure.thrown;
+    const timedOut =
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError");
+    if (timedOut) {
+      logInfo(
+        "identity",
+        safeDiagnosticMessage`identity publish failed: request timed out`,
+      );
+    } else {
+      logInfo(
+        "identity",
+        safeDiagnosticMessage`identity publish failed: cloud unreachable`,
+      );
+    }
+    return;
+  }
+  const { status } = failure;
+  if (status === 401 || status === 403) {
+    logInfo(
+      "identity",
+      safeDiagnosticMessage`identity publish failed: key refused`,
+    );
+  } else if (status === 429) {
+    logInfo(
+      "identity",
+      safeDiagnosticMessage`identity publish failed: rate limited`,
+    );
+  } else if (status >= 500) {
+    logInfo(
+      "identity",
+      safeDiagnosticMessage`identity publish failed: cloud server error`,
+    );
+  } else {
+    logInfo(
+      "identity",
+      safeDiagnosticMessage`identity publish failed: request rejected`,
+    );
+  }
+};
+
+/**
  * Publish this daemon's long-lived X25519 SPKI to the cloud so browser/fleet
  * peers pin against a cloud-attested identity (not solely relay status_push).
  *
@@ -564,6 +615,7 @@ export const publishIdentity = async (
         if (!wasConflict) await pushIdentityConflictIfChanged();
         return "conflict";
       }
+      reportIdentityPublishFailure({ status: response.status });
       return "failed";
     }
     if (response.ok) {
@@ -574,9 +626,11 @@ export const publishIdentity = async (
       if (wasConflict) await pushIdentityConflictIfChanged();
       return "ok";
     }
+    reportIdentityPublishFailure({ status: response.status });
     return "failed";
-  } catch {
+  } catch (err) {
     // Network / fetch failures are transient — not a conflict.
+    reportIdentityPublishFailure({ thrown: err });
     return "failed";
   }
 };
