@@ -194,7 +194,6 @@ import {
   buildUpstreamRequest,
   canonicalFromInbound,
   clientWireOf,
-  UnsupportedContentError,
 } from "@openllmsh/sdk/wire/providers/upstream-request";
 import { Schema } from "effect";
 import {
@@ -1544,30 +1543,21 @@ export const serveSubscription = async (
   // ONE shared recipe — body + headers — for the (clientWire × upstreamWire)
   // pairing (the cloud runner calls the same builder). Capabilities come
   // from the bootstrap catalog via `resolveHop` — never injected by hand.
-  let built: ReturnType<typeof buildUpstreamRequest>;
-  try {
-    built = buildUpstreamRequest({
-      surface: args.surface,
-      upstreamWire: wire,
-      rawBody: args.rawBody,
-      provider: hop.provider,
-      providerModelId: hop.providerModelId,
-      stream: clientWantsStream,
-      baseHeaders,
-      inboundBeta: inboundBetaOf(args),
-      isOAuth: wire === "anthropic",
-      codexInstructions: wantsCodexPreamble(hop.provider),
-      caps: hop.caps,
-      modelSettings: hop.modelSettings,
-      capabilities: hop.capabilities,
-    });
-  } catch (err) {
-    if (err instanceof UnsupportedContentError) {
-      if (!finalHop) return hopRetry("unsupported_content");
-      return errorJson(400, err.message, "unsupported_content");
-    }
-    throw err;
-  }
+  const built = buildUpstreamRequest({
+    surface: args.surface,
+    upstreamWire: wire,
+    rawBody: args.rawBody,
+    provider: hop.provider,
+    providerModelId: hop.providerModelId,
+    stream: clientWantsStream,
+    baseHeaders,
+    inboundBeta: inboundBetaOf(args),
+    isOAuth: wire === "anthropic",
+    codexInstructions: wantsCodexPreamble(hop.provider),
+    caps: hop.caps,
+    modelSettings: hop.modelSettings,
+    capabilities: hop.capabilities,
+  });
   const headers = built.headers;
   // Build from the same canonical request that `buildUpstreamRequest` encoded.
   // Empty maps stay absent from decoder state, preserving the normal path.
@@ -4592,30 +4582,22 @@ export const runCountTokens = async (args: TWalkArgs): Promise<Response> => {
   if (capability.isUnsupported(scope)) {
     return estimate(hopEncoding, null);
   }
-  let built: ReturnType<typeof buildUpstreamRequest>;
-  try {
-    built = buildUpstreamRequest({
-      surface: "messages",
-      upstreamWire: "anthropic",
-      rawBody: args.rawBody,
-      provider: hop.provider,
-      providerModelId: hop.providerModelId,
-      // `undefined` preserves the body's own stream flag — a count_tokens body
-      // carries none, and injecting one would diverge from the real CLI.
-      stream: undefined,
-      baseHeaders: acquired.headers,
-      inboundBeta: inboundBetaOf(args),
-      isOAuth: true,
-      caps: hop.caps,
-      modelSettings: hop.modelSettings,
-      capabilities: hop.capabilities,
-    });
-  } catch (err) {
-    if (err instanceof UnsupportedContentError) {
-      return estimate(hopEncoding, "unsupported_content");
-    }
-    throw err;
-  }
+  const built = buildUpstreamRequest({
+    surface: "messages",
+    upstreamWire: "anthropic",
+    rawBody: args.rawBody,
+    provider: hop.provider,
+    providerModelId: hop.providerModelId,
+    // `undefined` preserves the body's own stream flag — a count_tokens body
+    // carries none, and injecting one would diverge from the real CLI.
+    stream: undefined,
+    baseHeaders: acquired.headers,
+    inboundBeta: inboundBetaOf(args),
+    isOAuth: true,
+    caps: hop.caps,
+    modelSettings: hop.modelSettings,
+    capabilities: hop.capabilities,
+  });
   // Already cancelled: the fetch below rejects without sending.
   if (!args.req.signal.aborted) beginHeldAttempt();
   let resp: Response;
@@ -4709,28 +4691,20 @@ export const runResponsesCompact = async (
       "no usable chatgpt credential on this daemon — connect the Codex CLI on /providers first",
     );
   }
-  let built: ReturnType<typeof buildUpstreamRequest>;
-  try {
-    built = buildUpstreamRequest({
-      surface: "responses",
-      upstreamWire: "chatgpt",
-      rawBody: args.rawBody,
-      provider: "chatgpt",
-      providerModelId,
-      stream: false,
-      baseHeaders: acquired.headers,
-      inboundBeta: null,
-      isOAuth: false,
-      codexInstructions: wantsCodexPreamble("chatgpt"),
-      caps: compactHop?.caps,
-      capabilities: compactHop?.capabilities ?? [],
-    });
-  } catch (err) {
-    if (err instanceof UnsupportedContentError) {
-      return errorJson(400, err.message, "unsupported_content");
-    }
-    throw err;
-  }
+  const built = buildUpstreamRequest({
+    surface: "responses",
+    upstreamWire: "chatgpt",
+    rawBody: args.rawBody,
+    provider: "chatgpt",
+    providerModelId,
+    stream: false,
+    baseHeaders: acquired.headers,
+    inboundBeta: null,
+    isOAuth: false,
+    codexInstructions: wantsCodexPreamble("chatgpt"),
+    caps: compactHop?.caps,
+    capabilities: compactHop?.capabilities ?? [],
+  });
   // Compact is strictly non-streaming — codex-rs DELETES the stream flag
   // rather than sending `stream: false`.
   const body =

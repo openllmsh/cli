@@ -33,7 +33,6 @@ import { createUsageObserver } from "@openllmsh/sdk/wire/lib/usage-observer";
 import {
   buildUpstreamRequest,
   clientWireOf,
-  UnsupportedContentError,
 } from "@openllmsh/sdk/wire/providers/upstream-request";
 import { beginHeldAttempt } from "../access-hold-context";
 import {
@@ -274,28 +273,19 @@ export const serveLocalHop = async (
 
   const clientWantsStream =
     (args.rawBody as { stream?: unknown } | null)?.stream === true;
-  let built: ReturnType<typeof buildUpstreamRequest>;
-  try {
-    built = buildUpstreamRequest({
-      surface: args.surface,
-      upstreamWire: "openai",
-      rawBody: args.rawBody,
-      provider: hop.provider,
-      providerModelId: hop.providerModelId,
-      stream: clientWantsStream,
-      baseHeaders: authHeadersFor(server.port),
-      isOAuth: false,
-      caps: hop.caps,
-      modelSettings: hop.modelSettings,
-      capabilities: hop.capabilities ?? [],
-    });
-  } catch (err) {
-    if (err instanceof UnsupportedContentError) {
-      if (!finalHop) return null;
-      return errorJson(400, err.message, "unsupported_content");
-    }
-    throw err;
-  }
+  const built = buildUpstreamRequest({
+    surface: args.surface,
+    upstreamWire: "openai",
+    rawBody: args.rawBody,
+    provider: hop.provider,
+    providerModelId: hop.providerModelId,
+    stream: clientWantsStream,
+    baseHeaders: authHeadersFor(server.port),
+    isOAuth: false,
+    caps: hop.caps,
+    modelSettings: hop.modelSettings,
+    capabilities: hop.capabilities ?? [],
+  });
 
   const url = `${server.base_url}/v1/chat/completions`;
   const resp = await postLocal(

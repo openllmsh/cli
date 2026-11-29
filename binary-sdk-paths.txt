@@ -160,6 +160,7 @@ packages/sdk/wire/features/model-caps.ts
 packages/sdk/wire/features/model-settings.ts
 packages/sdk/wire/features/output-limit-clamp.ts
 packages/sdk/wire/features/quota-gate.ts
+packages/sdk/wire/features/strip-images.ts
 packages/sdk/wire/index.ts
 packages/sdk/wire/lib/attempt-outcome.ts
 packages/sdk/wire/lib/canonical/content-part.ts

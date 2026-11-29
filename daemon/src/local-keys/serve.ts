@@ -25,7 +25,6 @@ import { createUsageObserver } from "@openllmsh/sdk/wire/lib/usage-observer";
 import {
   buildUpstreamRequest,
   clientWireOf,
-  UnsupportedContentError,
 } from "@openllmsh/sdk/wire/providers/upstream-request";
 import { deliverChunkStream, deliverJsonResponse } from "../client-encode";
 import { errorJson } from "../cors";
@@ -139,28 +138,19 @@ export const serveLocalKeyHop = async (
   for (const [i, slot] of slots.entries()) {
     const finalSlot = finalHop && i === slots.length - 1;
     const hash = accountHash(hop.provider, slot.key);
-    let built: ReturnType<typeof buildUpstreamRequest>;
-    try {
-      built = buildUpstreamRequest({
-        surface: args.surface,
-        upstreamWire: "openai",
-        rawBody: args.rawBody,
-        provider: hop.provider,
-        providerModelId: hop.providerModelId,
-        stream: clientWantsStream,
-        baseHeaders: { Authorization: `Bearer ${slot.key}` },
-        isOAuth: false,
-        caps: hop.caps,
-        modelSettings: hop.modelSettings,
-        capabilities: hop.capabilities ?? [],
-      });
-    } catch (err) {
-      if (err instanceof UnsupportedContentError) {
-        if (!finalHop) return null;
-        return errorJson(400, err.message, "unsupported_content");
-      }
-      throw err;
-    }
+    const built = buildUpstreamRequest({
+      surface: args.surface,
+      upstreamWire: "openai",
+      rawBody: args.rawBody,
+      provider: hop.provider,
+      providerModelId: hop.providerModelId,
+      stream: clientWantsStream,
+      baseHeaders: { Authorization: `Bearer ${slot.key}` },
+      isOAuth: false,
+      caps: hop.caps,
+      modelSettings: hop.modelSettings,
+      capabilities: hop.capabilities ?? [],
+    });
 
     const resp = await postLocal(
       url,
