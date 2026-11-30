@@ -67,6 +67,8 @@ export type TCachedPlan = {
   readonly sigParam: string | null;
   /** Access-policy revision the cloud built this plan under. */
   readonly policyRev: string | null;
+  /** The caller's permission claim for this plan (unverified token). */
+  readonly permissionClaim?: string | null;
   readonly storedAtMs: number;
 };
 

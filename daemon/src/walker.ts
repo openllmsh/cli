@@ -263,6 +263,7 @@ import {
 import type { TNativeTokens } from "./native-runtime/types";
 import { tokensFromResponse, ZERO_TOKENS } from "./native-runtime/types";
 import { runWithAccount } from "./op-context";
+import { currentPlanRev } from "./plan-binding";
 import { clearPlanCache } from "./plan-cache";
 import { recordAttempt } from "./record-attempt";
 import { isClaudeCodeOriginator, resolveHopExecution } from "./sub-method";
@@ -543,6 +544,7 @@ export const planSignatureOk = (
   holdNonce?: string | null,
   maxOutputTokens?: number | null,
   hopOutputLimits?: ReadonlyArray<number | null> | null,
+  policyRev?: string | null,
 ): boolean => {
   const sigKey = planSigningKey();
   return (
@@ -560,6 +562,7 @@ export const planSignatureOk = (
         hopOutputLimits === undefined
           ? currentHopOutputLimits()
           : hopOutputLimits,
+        policyRev === undefined ? currentPlanRev() : policyRev,
       ),
       sigParam,
       sigKey,

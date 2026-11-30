@@ -342,6 +342,17 @@ export const daemonUserId = (): string | null => snapshot.user_id ?? null;
 export const teamGrantKey = (): string | null =>
   snapshot.team_grant_key ?? null;
 
+/**
+ * HMAC key for permission claims addressed to THIS device (bootstrap
+ * `permission_claim_key`). Null: every claim fails verification (public only).
+ */
+export const permissionClaimKey = (): string | null =>
+  snapshot.permission_claim_key ?? null;
+
+/** This device's own key id, the audience of every claim it accepts. */
+export const permissionClaimAudience = (): string | null =>
+  snapshot.device_key_id ?? null;
+
 /** Sparse per-model user overrides from the authenticated bootstrap snapshot. */
 export const modelSettingsOverrides = (): TModelSettingsOverrides =>
   snapshot.model_settings ?? {};
