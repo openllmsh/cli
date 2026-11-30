@@ -26,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { query, tool } from "@anthropic-ai/claude-agent-sdk";
 import type {
   TChatCompletionResponse,
-  TServerSearchCall,
+  TProviderToolRecord,
 } from "@openllmsh/sdk/protocol";
 import type { TAttemptUsage } from "@openllmsh/sdk/wire/lib/attempt-outcome";
 import { z } from "zod";
@@ -186,7 +186,7 @@ export type TToolCallOut = {
 /** The outcome of driving the query to its next boundary. `usage` is THIS
  *  turn's token counts (from the assistant message driven in this call — never
  *  cumulative across rounds); optional because the gated Codex tool path does
- *  not surface usage yet. `serverSearchCalls` reports HOSTED web searches the
+ *  not surface usage yet. `providerToolCalls` reports HOSTED web searches the
  *  provider ran inside the turn (Codex path only) so the serve layer can
  *  re-encode the lifecycle on the client wire. */
 export type TToolTurnResult =
@@ -200,7 +200,7 @@ export type TToolTurnResult =
       readonly replayed?: true;
       readonly usage?: TNativeTokens;
       readonly attemptUsage?: TAttemptUsage | null;
-      readonly serverSearchCalls?: ReadonlyArray<TServerSearchCall>;
+      readonly providerToolCalls?: ReadonlyArray<TProviderToolRecord>;
     }
   | {
       readonly kind: "final";
@@ -209,7 +209,7 @@ export type TToolTurnResult =
       readonly replayed?: true;
       readonly usage?: TNativeTokens;
       readonly attemptUsage?: TAttemptUsage | null;
-      readonly serverSearchCalls?: ReadonlyArray<TServerSearchCall>;
+      readonly providerToolCalls?: ReadonlyArray<TProviderToolRecord>;
     }
   | {
       readonly kind: "declined";
@@ -1099,9 +1099,9 @@ export const toolTurnToResponse = (
           ...(toolCalls !== undefined && toolCalls.length > 0
             ? { tool_calls: toolCalls }
             : {}),
-          ...(result.serverSearchCalls !== undefined &&
-          result.serverSearchCalls.length > 0
-            ? { server_search_calls: result.serverSearchCalls }
+          ...(result.providerToolCalls !== undefined &&
+          result.providerToolCalls.length > 0
+            ? { provider_tool_calls: result.providerToolCalls }
             : {}),
         },
         finish_reason: result.kind === "tool_calls" ? "tool_calls" : "stop",

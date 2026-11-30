@@ -4,7 +4,7 @@
  * same-name function suppression live in `codex-web-search.ts`.
  */
 import type {
-  TServerSearchCall,
+  TProviderToolRecord,
   TToolKind,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
@@ -30,7 +30,7 @@ const asRecord = (value: unknown): Record<string, unknown> | null =>
  */
 const codexSearchRecordsOf = (
   event: unknown,
-): ReadonlyArray<TServerSearchCall> => {
+): ReadonlyArray<TProviderToolRecord> => {
   const item = asRecord(event);
   if (item === null || item.type !== "webSearch") return [];
   const action = asRecord(item.action);

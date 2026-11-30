@@ -5,7 +5,7 @@
  */
 import type {
   TApprovalChoice,
-  TServerSearchCall,
+  TProviderToolRecord,
   TToolKind,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
@@ -26,7 +26,7 @@ import {
  *  items and query-less payloads report nothing). */
 const museSearchRecordsOf = (
   event: unknown,
-): ReadonlyArray<TServerSearchCall> => {
+): ReadonlyArray<TProviderToolRecord> => {
   if (event === null || typeof event !== "object") return [];
   const item = event as Partial<TMuseSearchToolCall>;
   if (typeof item.itemId !== "string") return [];

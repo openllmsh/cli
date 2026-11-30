@@ -48,8 +48,8 @@ import type {
   TFleetDeclineCause,
   TModelCaps,
   TModelSettings,
+  TProviderToolRecord,
   TRequestStatus,
-  TServerSearchCall,
   TToolHitKind,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
@@ -1609,7 +1609,7 @@ export const serveSubscription = async (
   //     within ONE request. Swap the canonicalised `web_search` function
   //     tool for the native `web_search`/`x_search` tools (one search owner
   //     per turn); the chatgpt stream decoder re-emits the executed
-  //     searches as canonical `server_search_calls` → blocks + usage.
+  //     searches as canonical `provider_tool_calls` → blocks + usage.
   //   - kimi_code: Moonshot's builtin `$web_search` also executes
   //     server-side, but its protocol pauses for a verbatim ARGUMENT ECHO
   //     per search — served by `serveKimiBuiltinSearch` below (a protocol
@@ -2210,7 +2210,7 @@ export const serveSubscription = async (
  * into context on the next round. The walker extracts nothing, executes
  * nothing, and synthesizes nothing. Rounds are read in full (a `stream:
  * true` client gets the final answer as a one-shot SSE re-encode); each
- * echoed search is reported as a canonical `ServerSearchCall` (opaque —
+ * echoed search is reported as a canonical `ProviderToolRecord` (opaque —
  * Moonshot never exposes the query) so the client's search counter works.
  * ONE usage row is recorded, summed across rounds.
  */
@@ -2233,7 +2233,7 @@ const serveMultiRoundHop = async (
   let body = initialBody as Record<string, unknown>;
   // Rounds must be read in full to see the builtin calls.
   body = { ...body, stream: false };
-  const executed: TServerSearchCall[] = [];
+  const executed: TProviderToolRecord[] = [];
   const totals = { ...ZERO_TOKENS };
   let roundTokens = { ...ZERO_TOKENS };
   let roundAttempt = jsonAttempt(undefined, wire);
@@ -2426,7 +2426,7 @@ const serveMultiRoundHop = async (
                   ...choice,
                   message: {
                     ...choice.message,
-                    server_search_calls: executed,
+                    provider_tool_calls: executed,
                   },
                 },
                 ...canonical.choices.slice(1),

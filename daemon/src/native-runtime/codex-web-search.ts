@@ -14,7 +14,7 @@
  *
  * The model searches server-side and the grounded answer streams normally.
  * Completed hosted `webSearch` lifecycle items are RE-EMITTED through the
- * canonical chunk stream (`server_search_calls`) and re-encoded on client
+ * canonical chunk stream (`provider_tool_calls`) and re-encoded on client
  * wires (Anthropic: `server_tool_use` + `web_search_tool_result` blocks +
  * `usage.server_tool_use.web_search_requests`) — see the sinks in
  * `codex-app-server.ts` / `codex-tool-session.ts` and the messages encoders.

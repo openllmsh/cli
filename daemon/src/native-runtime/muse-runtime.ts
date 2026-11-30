@@ -43,7 +43,7 @@
  * This candidate is for local testing; it is not a proven full containment
  * solution.
  *
- * Completed provider-executed searches ride `server_search_calls`; they are
+ * Completed provider-executed searches ride `provider_tool_calls`; they are
  * never re-emitted as caller `tool_calls`. Exact model+policy confirmation is
  * required before a turn starts: `session/read` first, `session/setModel` only
  * on mismatch, then re-`read` fail-closed.
