@@ -34,6 +34,7 @@
  */
 
 import type { TServerSearchCall } from "@openllmsh/sdk/protocol";
+import { suppressAlwaysServedClientTools } from "@openllmsh/sdk/protocol";
 import type { TMuseToolNameMap } from "./muse-mcp-server";
 
 /** MSP approval choice fields this policy reads. */
@@ -166,11 +167,8 @@ export const isHostNativeWebSearchApproval = (
  * parity). Other caller tools — including ones whose names merely contain
  * "search" — stay registered for MCP handoff.
  */
-export const suppressMuseHostedSearchClientTool = <
-  T extends { readonly name: string },
->(
-  tools: ReadonlyArray<T>,
-): ReadonlyArray<T> => tools.filter((tool) => tool.name !== "web_search");
+export const suppressMuseHostedSearchClientTool =
+  suppressAlwaysServedClientTools;
 
 const pickChoice = (
   choices: ReadonlyArray<TMuseApprovalChoice>,

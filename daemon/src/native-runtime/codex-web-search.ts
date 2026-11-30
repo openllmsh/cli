@@ -20,7 +20,7 @@
  * the session store needs no config fingerprint/rotation for it.
  */
 
-import type { TClientTool } from "./claude-tool-session";
+import { suppressAlwaysServedClientTools } from "@openllmsh/sdk/protocol";
 
 /**
  * `thread/start.config` payload enabling hosted search.
@@ -43,7 +43,4 @@ export const CODEX_HOSTED_WEB_SEARCH_CONFIG: Readonly<Record<string, unknown>> =
  * `web_search` is dropped from `dynamicTools` registration; every other
  * client tool passes through unchanged.
  */
-export const suppressHostedSearchClientTool = (
-  tools: ReadonlyArray<TClientTool>,
-): ReadonlyArray<TClientTool> =>
-  tools.filter((tool) => tool.name !== "web_search");
+export const suppressHostedSearchClientTool = suppressAlwaysServedClientTools;
