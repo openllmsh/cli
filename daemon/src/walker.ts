@@ -3199,6 +3199,14 @@ const walkPlan = async (
   // API-key, team or local-server hop) is treated as "may map", and the
   // come-back catches a miss.
   const hopMapsKind = (later: THop, kind: TToolHitKind): boolean => {
+    // Local-server and local-key hops are served with no adapter and can
+    // never run a hosted kind.
+    if (
+      isLocalServerSlug(later.provider) ||
+      isLocalKeyProviderSlug(later.provider)
+    ) {
+      return false;
+    }
     if (!isOAuthSlug(later.provider)) return true;
     const { toolVerdicts } = resolveHopExecution({
       provider: later.provider,
