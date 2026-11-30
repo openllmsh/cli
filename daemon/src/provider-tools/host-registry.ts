@@ -17,7 +17,7 @@ export const providerToolHost = (
   provider: TProviderToolProvider,
 ): TProviderToolHost | null => hosts.get(provider) ?? null;
 
-/** Test seam: drop every registered host. */
+/** Drop every registered host (daemon shutdown). */
 export const clearProviderToolHosts = (): void => {
   hosts.clear();
 };
