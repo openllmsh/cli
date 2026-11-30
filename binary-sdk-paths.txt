@@ -91,6 +91,7 @@ packages/sdk/protocol/streaming.ts
 packages/sdk/protocol/subscription-provider.ts
 packages/sdk/protocol/team-grant.ts
 packages/sdk/protocol/team-shareable.ts
+packages/sdk/protocol/tool-kinds.ts
 packages/sdk/protocol/transcription-encoding.ts
 packages/sdk/protocol/url-locality.ts
 packages/sdk/protocol/usage-snapshots.ts
@@ -196,6 +197,13 @@ packages/sdk/wire/lib/token-ruler/vocab/claude-ranks.ts
 packages/sdk/wire/lib/token-ruler/vocab/claude.ts
 packages/sdk/wire/lib/token-ruler/vocab/o200k-ranks.ts
 packages/sdk/wire/lib/token-ruler/vocab/o200k.ts
+packages/sdk/wire/lib/tool-kinds/anthropic.ts
+packages/sdk/wire/lib/tool-kinds/chat.ts
+packages/sdk/wire/lib/tool-kinds/collector.ts
+packages/sdk/wire/lib/tool-kinds/decode.ts
+packages/sdk/wire/lib/tool-kinds/index.ts
+packages/sdk/wire/lib/tool-kinds/responses.ts
+packages/sdk/wire/lib/tool-kinds/types.ts
 packages/sdk/wire/lib/tool-name-map.ts
 packages/sdk/wire/lib/tool-schema.ts
 packages/sdk/wire/lib/usage-observer.ts
