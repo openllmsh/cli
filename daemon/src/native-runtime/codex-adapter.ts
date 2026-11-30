@@ -63,7 +63,7 @@ export const codexAppServerAdapter: TVariantAdapter = {
       off: false,
       why: "Codex's `apps` feature is on by default, so a bare turn reaches the serving account's connectors (`codex_apps`) without approval; it must be off unless the request's scopes include `account`.",
       evidence:
-        "live check 2026-11-30: a bare thread called codex_apps -> chatgpt_space.list_pages and returned private page titles; `features.apps: false` removed it (issue #1120 §7)",
+        "live check 2026-11-30: a bare thread called codex_apps -> chatgpt_space.list_pages and returned private page titles, and `features.apps: false` removed it (issue #1120 §7)",
     },
   ],
   isolate: (scopes) =>
