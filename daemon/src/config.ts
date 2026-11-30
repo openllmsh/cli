@@ -40,6 +40,7 @@ import {
 import { daemonApiKeyId, hasApiKey } from "./env";
 import { loadIdentityKey } from "./keypair";
 import { withoutCommandReplayContext } from "./op-context";
+import { clearLoopbackClaims } from "./loopback-claim-cache";
 import { clearPlanCache, observePolicyRevision } from "./plan-cache";
 
 /**
@@ -278,6 +279,8 @@ export const refreshBootstrap = (): Promise<boolean> =>
       // A fresh snapshot may carry new routing config — drop any cached signed
       // plans so a stale chain never outlives the config that produced it.
       clearPlanCache();
+      // Claims ride those plans and are bound to this snapshot's claim key.
+      clearLoopbackClaims();
       observePolicyRevision(next.key_policy_rev);
       // Pin the seed-gated device-access verifier when the cloud includes it.
       // A cloud-sent null never clears an existing pin (only a local

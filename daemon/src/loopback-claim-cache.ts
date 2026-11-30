@@ -65,7 +65,7 @@ export const dropLoopbackClaim = (identity: string): void => {
   entries.delete(identity);
 };
 
-/** Forget every claim (tests, a new bootstrap identity). */
+/** Forget every claim: a fresh bootstrap snapshot (new claim key, new plans). */
 export const clearLoopbackClaims = (): void => {
   entries.clear();
 };
