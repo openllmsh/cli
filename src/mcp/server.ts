@@ -241,26 +241,40 @@ export const runMcpServer = async (
         }),
       ]),
     ]);
-    const includedAtCreate = upstreams;
-    const server = createCliMcpServer({
+    // Provider tools (claude__*, codex__*) when the key may use them: the
+    // connect-time listing is awaited (capped) so the first `tools/list`
+    // already carries them; re-listed every 10 minutes, a change sends
+    // `list_changed`. One listing per connect, never a second one.
+    const providerTools = await providerToolsPromise;
+    let server: ReturnType<typeof createCliMcpServer> | undefined;
+    if (providerTools !== undefined) {
+      const refresh = startProviderToolsRefresh(providerTools, () => {
+        if (server !== undefined)
+          syncUpstreams(server, availableProviderUpstreams(providerTools));
+      });
+      process.once("exit", refresh.stop);
+      process.stdin.once("end", refresh.stop);
+      await Promise.race([
+        refresh.first,
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, LAUNCH_TIMEOUT_MS);
+        }),
+      ]);
+    }
+    const marketplaceAtCreate = upstreams;
+    server = createCliMcpServer({
       requested,
       tier,
       ...(permissions !== undefined ? { permissions } : {}),
       admin,
       config,
-      upstreams: includedAtCreate,
+      upstreams: marketplaceAtCreate,
     });
-    // Provider tools (claude__*, codex__*) when the key may use them: listed
-    // on connect, re-listed every 10 minutes; a change sends `list_changed`.
-    const providerTools = await providerToolsPromise;
-    if (providerTools !== undefined) {
-      const refresh = startProviderToolsRefresh(providerTools, () => {
-        syncUpstreams(server, availableProviderUpstreams(providerTools));
-      });
-      process.once("exit", refresh.stop);
-      process.stdin.once("end", refresh.stop);
-    }
-    if (includedAtCreate.length > 0) attachedLate = true;
+    // Registered through the sync (not at create) so later refreshes own and
+    // update these names instead of seeing them as foreign.
+    if (providerTools !== undefined)
+      syncUpstreams(server, availableProviderUpstreams(providerTools));
+    if (marketplaceAtCreate.length > 0) attachedLate = true;
     if (!marketplaceSettled) {
       void marketplaceTask.then((connected) => {
         if (attachedLate || connected.upstreams.length === 0) return;
