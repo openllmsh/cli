@@ -118,6 +118,14 @@ export const resolveProviderAccount = (
   return row === undefined ? null : { index: row.index, hash };
 };
 
+/** Every signed-in account's hash on this device (what `account` pins). */
+export const signedInAccountHashes = (
+  provider: TProviderToolProvider,
+): string[] =>
+  readRoster(CLI_PROVIDER[provider]).accounts.flatMap((a) =>
+    a.account_hash == null ? [] : [a.account_hash],
+  );
+
 /** Read the body up to `max` bytes; null when larger. */
 export const boundedText = async (
   req: Request,
@@ -222,10 +230,14 @@ const handleList = async (
       // failure), never remembered for the TTL.
       if (tools.length > 0) listingCache.set(key, { at: Date.now(), tools });
     }
-    return new Response(JSON.stringify({ provider, status: "ok", tools }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
+    const accounts = signedInAccountHashes(provider);
+    return new Response(
+      JSON.stringify({ provider, status: "ok", tools, accounts }),
+      {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      },
+    );
   } catch (error) {
     logWarn(
       "provider-tools",
