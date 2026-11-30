@@ -24,7 +24,6 @@ import type {
   TExecutionSelection,
 } from "@openllmsh/sdk/protocol";
 import { formatActiveExecutionToken } from "@openllmsh/sdk/protocol";
-import { declaresAnthropicServerSearchTool } from "@openllmsh/sdk/wire/adapters/messages/request";
 import type { TAttemptOutcome } from "@openllmsh/sdk/wire/lib/attempt-outcome";
 import { accumulateChunksToResponse } from "@openllmsh/sdk/wire/lib/streaming/accumulate";
 import { partialUsageFrom } from "@openllmsh/sdk/wire/lib/streaming/upstream-error";
@@ -579,10 +578,6 @@ const textOf = (
   return typeof content === "string" ? content : "";
 };
 
-const hasAnthropicNativeServerTool = (params: TNativeServeParams): boolean =>
-  params.surface === "messages" &&
-  declaresAnthropicServerSearchTool(params.rawBody);
-
 /**
  * Bootstrap-projected effective input budget for this hop. Older daemons
  * that only read `input_token_limit` still get the pin; native Codex applies
@@ -602,22 +597,10 @@ export const tryServeNativeRuntime = async (
   if (!isNativeRuntimeProvider(params.provider)) {
     return { declined: `${params.provider} has no native runtime` };
   }
-  // claude_code ONLY: an Anthropic-native server tool must reach Anthropic
-  // byte-verbatim (the manual transport IS the Anthropic wire there), so the
-  // provider runs it and the client gets authentic server_tool_use blocks.
-  // On a chatgpt hop the manual transport is CROSS-WIRE — declining would
-  // leak an unexecutable `web_search` tool_use to the client; instead the
-  // codex path serves it with HOSTED search (the canonicalised `web_search`
-  // function is suppressed from dynamicTools — one search owner per turn).
-  if (
-    params.provider === "claude_code" &&
-    hasAnthropicNativeServerTool(params)
-  ) {
-    return {
-      declined:
-        "Anthropic native server tools need the byte-verbatim transport",
-    };
-  }
+  // Which hosted tool kinds a route can run is decided once, by the walker's
+  // shared per-hop tool decision (a hop that cannot run a declared kind
+  // declines to a later hop or strips it before this runtime is reached), so
+  // no variant carries a decline of its own here.
   // Requests with client-defined tools use the native runtime's ordinary
   // tool passthrough when supported. Search-shaped function tools are not
   // special-cased or executed by the daemon.
