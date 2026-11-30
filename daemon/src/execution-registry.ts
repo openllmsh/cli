@@ -11,10 +11,12 @@ import type {
   TBridgeVariant,
   TExecutionSelection,
   TSubscriptionProviderSlug,
+  TVariantAdapterId,
 } from "@openllmsh/sdk/protocol";
 import {
   executionSelectionBridge,
   executionSelectionHandrolled,
+  variantAdapterIdOf,
 } from "@openllmsh/sdk/protocol";
 
 export type TExecutionVariant = TBridgeVariant | "handrolled";
@@ -131,6 +133,19 @@ export const isExplicitOnlyVariant = (
 export const registeredVariantsFor = (
   provider: string,
 ): readonly TExecutionVariant[] => registrationFor(provider)?.variants ?? [];
+
+/**
+ * The adapters a provider's variants name, `<provider>:<variant>` each (issue
+ * #1120 §3). Naming only: the adapter code lives with the runtime/wire modules
+ * and `./variant-adapters.ts` resolves the names, so this registry never
+ * imports a runtime.
+ */
+export const adapterIdsFor = (
+  provider: TSubscriptionProviderSlug,
+): readonly TVariantAdapterId[] =>
+  (registrationFor(provider)?.variants ?? []).map((variant) =>
+    variantAdapterIdOf(provider, variant),
+  );
 
 export const providerSupportsVariant = (
   provider: string,
