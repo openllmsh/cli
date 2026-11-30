@@ -45,6 +45,7 @@ import {
 } from "./client-request-context";
 import { handleInference } from "./listener";
 import { logInfo, logWarn, safeDiagnosticMessage } from "./logger";
+import { withClaimArrival } from "./permission-claim";
 import { beginRequest, endRequest } from "./self-update";
 import {
   admitTeamGrantForChannel,
@@ -430,6 +431,11 @@ export const createMuxTunnelServer =
     reportCompletion: TTeamLegCompletionReporter = reportTeamLegCompletion,
   ): TServeTunnel =>
   async (open, body, signal) => {
+    // A team leg is decided by its signed grant alone: it never reads a claim.
+    const dispatchTeamArrival = (
+      request: Request,
+    ): ReturnType<TTunnelDispatch> =>
+      withClaimArrival({ kind: "team" }, () => dispatch(request));
     const startedAt = Date.now();
     const servingInflight = beginServedTunnel();
     beginRequest();
@@ -592,7 +598,7 @@ export const createMuxTunnelServer =
           const response = await dispatchTeamLeg(
             () =>
               withTeamGrant(teamToken, decision.grant, () =>
-                dispatch(tunneledRequest(open, bounded, signal)),
+                dispatchTeamArrival(tunneledRequest(open, bounded, signal)),
               ),
             decision.grant,
             teamToken,
@@ -677,7 +683,7 @@ export const createMuxTunnelServer =
         const response = await dispatchTeamLeg(
           () =>
             withTeamGrant(teamToken, decision.grant, () =>
-              dispatch(
+              dispatchTeamArrival(
                 bounded !== null
                   ? tunneledRequest(open, bounded, signal)
                   : ended
@@ -712,7 +718,15 @@ export const createMuxTunnelServer =
           onComplete: complete,
         };
       }
-      const response = await dispatch(tunneledRequest(open, body, signal));
+      // The claim travels only in the OPEN, read here; never from a header.
+      const response = await withClaimArrival(
+        {
+          kind: "tunnel",
+          consumer: open.consumer === "daemon" ? "daemon" : "browser",
+          claim: open.headers?.permission_claim ?? null,
+        },
+        () => dispatch(tunneledRequest(open, body, signal)),
+      );
       recordTunnelRequest({
         path: open.consumer === "daemon" ? "fleet" : "browser",
         transport,

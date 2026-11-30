@@ -105,6 +105,10 @@ const authorizeRealtimeOpenViaCloudPlan = async (
       fetched.origin,
       overflow,
       fetched.sig,
+      undefined,
+      undefined,
+      undefined,
+      fetched.policy_rev ?? null,
     )
   ) {
     return { ok: false };

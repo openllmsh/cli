@@ -13,7 +13,6 @@
  * have already passed their transport's authorization.
  */
 
-import { createHash } from "node:crypto";
 import type { TContextOverflowStrategy } from "@openllmsh/sdk/protocol";
 import {
   AnthropicCountTokensRequest,
@@ -73,6 +72,10 @@ import { runImageEditWalker, runImageWalker } from "./image-walker";
 import { isLocalServerSlug } from "./local-servers";
 import { logWarn, safeDiagnosticMessage } from "./logger";
 import {
+  loopbackClaimIdentity,
+  rememberLoopbackClaim,
+} from "./loopback-claim-cache";
+import {
   buildMediaDefaultRequest,
   localChatAliasMediaRefusal,
   materializeSelectedModel,
@@ -89,6 +92,7 @@ import {
   originFailureType,
   planFetchFailureAction,
 } from "./net-error";
+import { withPlanBinding } from "./plan-binding";
 import type { TPlanTuple } from "./plan-cache";
 import {
   currentPolicyEpoch,
@@ -494,6 +498,9 @@ const handleInferenceIn = async (
   let originParam: string | null = null;
   let contextOverflowStrategy: TContextOverflowStrategy | null = null;
   let sigParam: string | null = null;
+  // The plan's signed policy revision and the caller's claim for this device.
+  let planRev: string | null = null;
+  let planClaim: string | null = null;
   let passthroughContentType: string | null = null;
   const explicitAlias =
     modelField.kind === "explicit" ? modelField.value : null;
@@ -505,10 +512,7 @@ const handleInferenceIn = async (
   // would collide with a chat alias literally named `image:grok`.
   // A request origin tunneled with a hop grant is bound to one cap
   // reservation: its plan is never read from or written to the shared cache.
-  const callerIdentity =
-    callerKey === undefined
-      ? "team-device"
-      : createHash("sha256").update(callerKey).digest("hex");
+  const callerIdentity = loopbackClaimIdentity(callerKey);
   const planCacheKey =
     explicitAlias === null || hopGrant !== null || isResponsesCompact
       ? null
@@ -542,6 +546,8 @@ const handleInferenceIn = async (
         contextOverflowStrategy,
         sigParam,
       } = cached);
+      planRev = cached.policyRev;
+      planClaim = cached.permissionClaim ?? null;
     }
   }
 
@@ -780,6 +786,7 @@ const handleInferenceIn = async (
         fetchedHoldNonce,
         fetchedMaxOutputTokens,
         fetchedHopOutputLimits,
+        fetched.policy_rev ?? null,
       );
       if (verified) observePolicyRevision(fetched.policy_rev, callerIdentity);
       if (verified && fetched.fusion === true && planCacheKey !== null) {
@@ -834,6 +841,7 @@ const handleInferenceIn = async (
           sigParam: fetched.sig,
           policyRev:
             fetched.policy_rev ?? currentPolicyRevision(callerIdentity),
+          permissionClaim: fetched.permission_claim ?? null,
         },
         holdNonce: fetchedHoldNonce,
         maxOutputTokens: fetchedMaxOutputTokens,
@@ -889,6 +897,9 @@ const handleInferenceIn = async (
         originParam = outcome.tuple.originParam;
         contextOverflowStrategy = outcome.tuple.contextOverflowStrategy;
         sigParam = outcome.tuple.sigParam;
+        planRev = outcome.tuple.policyRev;
+        planClaim = outcome.tuple.permissionClaim ?? null;
+        rememberLoopbackClaim(callerIdentity, planClaim, planRev);
         return null;
       }
       if (isResponsesCompact) {
@@ -950,6 +961,8 @@ const handleInferenceIn = async (
         originParam = entry.originParam;
         contextOverflowStrategy = entry.contextOverflowStrategy;
         sigParam = entry.sigParam;
+        planRev = entry.policyRev;
+        planClaim = entry.permissionClaim ?? null;
       } else if (planParam === null) {
         syncNormalizedJsonBytes();
         return withCors(req, await forwardTeamOrOrigin());
@@ -1041,6 +1054,8 @@ const handleInferenceIn = async (
       fetched.sig,
       holdNonce,
       maxOutputTokens,
+      undefined,
+      fetched.policy_rev ?? null,
     );
     if (!verified) {
       return withCors(req, errorJson(403, "invalid or missing plan signature"));
@@ -1061,6 +1076,9 @@ const handleInferenceIn = async (
     originParam = fetched.origin;
     contextOverflowStrategy = fetchedContextOverflowStrategy;
     sigParam = fetched.sig;
+    planRev = fetched.policy_rev ?? null;
+    planClaim = fetched.permission_claim ?? null;
+    rememberLoopbackClaim(callerIdentity, planClaim, planRev);
   }
 
   // Mux GET video retrieve/content has no body and no model. Decode the
@@ -1145,6 +1163,8 @@ const handleInferenceIn = async (
       fetched.sig,
       holdNonce,
       maxOutputTokens,
+      undefined,
+      fetched.policy_rev ?? null,
     );
     if (!verified) {
       return withCors(req, errorJson(403, "invalid or missing plan signature"));
@@ -1155,6 +1175,9 @@ const handleInferenceIn = async (
     originParam = fetched.origin;
     contextOverflowStrategy = fetchedContextOverflowStrategy;
     sigParam = fetched.sig;
+    planRev = fetched.policy_rev ?? null;
+    planClaim = fetched.permission_claim ?? null;
+    rememberLoopbackClaim(callerIdentity, planClaim, planRev);
     const hops = parsePlan(planParam);
     const coversJob = hops.some((id) => id === payload.m);
     if (!coversJob) {
@@ -1246,7 +1269,9 @@ const handleInferenceIn = async (
     }
     const outcome = session.outcome;
     const walkPlan = (): Promise<Response> =>
-      withHopOutputLimits(parsePlan(planParam), hopOutputLimits, walkOnce);
+      withPlanBinding({ policyRev: planRev, claim: planClaim }, () =>
+        withHopOutputLimits(parsePlan(planParam), hopOutputLimits, walkOnce),
+      );
     if (holdNonce === null || outcome === null) return walkPlan();
     return withHoldNonce(holdNonce, walkPlan, maxOutputTokens, outcome);
   };
@@ -1349,6 +1374,10 @@ const handleInferenceIn = async (
         refreshed.origin,
         refreshedContextOverflowStrategy,
         refreshed.sig,
+        undefined,
+        undefined,
+        undefined,
+        refreshed.policy_rev ?? null,
       );
       if (verified) observePolicyRevision(refreshed.policy_rev, callerIdentity);
       if (verified && refreshed.fusion === true) {
@@ -1374,6 +1403,7 @@ const handleInferenceIn = async (
         sigParam: refreshed.sig,
         policyRev:
           refreshed.policy_rev ?? currentPolicyRevision(callerIdentity),
+        permissionClaim: refreshed.permission_claim ?? null,
       };
     });
   }

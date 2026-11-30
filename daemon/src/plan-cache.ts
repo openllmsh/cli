@@ -57,6 +57,10 @@ export const TEAM_PLAN_WARM_REFRESH_MS = PLAN_CACHE_SOFT_REFRESH_MS;
 export const TEAM_PLAN_WARM_MAX_ENTRIES = 16;
 
 import type { TContextOverflowStrategy } from "@openllmsh/sdk/protocol";
+import {
+  dropLoopbackClaim,
+  PAIRED_CLAIM_IDENTITY,
+} from "./loopback-claim-cache";
 
 export type TCachedPlan = {
   readonly planParam: string;
@@ -67,6 +71,8 @@ export type TCachedPlan = {
   readonly sigParam: string | null;
   /** Access-policy revision the cloud built this plan under. */
   readonly policyRev: string | null;
+  /** The caller's permission claim for this plan (unverified token). */
+  readonly permissionClaim?: string | null;
   readonly storedAtMs: number;
 };
 
@@ -92,7 +98,7 @@ let warmTeamPlanTimer: ReturnType<typeof setInterval> | null = null;
 
 /** Revisions belong to the caller, never to the daemon as a whole. */
 const policies = new Map<string, { rev: string | null; epoch: number }>();
-const pairedIdentity = "team-device";
+const pairedIdentity = PAIRED_CLAIM_IDENTITY;
 
 /** Capture before a fetch; opaque revisions have no inherent ordering. */
 export const currentPolicyEpoch = (identity = pairedIdentity): number =>
@@ -130,6 +136,8 @@ export const observePolicyRevision = (
   }
   if (previous.rev === rev) return;
   policies.set(identity, { rev, epoch: previous.epoch + 1 });
+  // A narrowed key must not keep serving its old claim for the claim's lifetime.
+  dropLoopbackClaim(identity);
   for (const key of inFlight.keys()) {
     if (identityOf(key) === identity) inFlight.delete(key);
   }
