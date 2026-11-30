@@ -11,15 +11,11 @@ import type {
   TBridgeVariant,
   TExecutionSelection,
   TSubscriptionProviderSlug,
-  TToolErrorCode,
   TToolKind,
-  TVariantAdapterId,
 } from "@openllmsh/sdk/protocol";
 import {
   executionSelectionBridge,
   executionSelectionHandrolled,
-  TOOL_UNSUPPORTED_CODE,
-  variantAdapterIdOf,
 } from "@openllmsh/sdk/protocol";
 
 export type TExecutionVariant = TBridgeVariant | "handrolled";

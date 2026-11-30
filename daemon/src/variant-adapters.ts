@@ -17,7 +17,7 @@ import type {
   TVariantAdapterId,
   TVariantToolKinds,
 } from "@openllmsh/sdk/protocol";
-import { PUBLIC_TOOL_SCOPES, toolCapabilityOf } from "@openllmsh/sdk/protocol";
+import { toolCapabilityOf } from "@openllmsh/sdk/protocol";
 import {
   decodeToolKinds,
   toolWireOfSurface,
