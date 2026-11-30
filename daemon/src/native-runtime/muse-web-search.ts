@@ -34,6 +34,7 @@
  */
 
 import type { TServerSearchCall } from "@openllmsh/sdk/protocol";
+import { suppressAlwaysServedClientTools } from "@openllmsh/sdk/protocol";
 import type { TMuseToolNameMap } from "./muse-mcp-server";
 
 /** MSP approval choice fields this policy reads. */
@@ -166,11 +167,8 @@ export const isHostNativeWebSearchApproval = (
  * parity). Other caller tools — including ones whose names merely contain
  * "search" — stay registered for MCP handoff.
  */
-export const suppressMuseHostedSearchClientTool = <
-  T extends { readonly name: string },
->(
-  tools: ReadonlyArray<T>,
-): ReadonlyArray<T> => tools.filter((tool) => tool.name !== "web_search");
+export const suppressMuseHostedSearchClientTool =
+  suppressAlwaysServedClientTools;
 
 const pickChoice = (
   choices: ReadonlyArray<TMuseApprovalChoice>,
@@ -232,6 +230,21 @@ export const isRegisteredCallerToolApproval = (
   return true;
 };
 
+/** Deny/abort once, preferring an explicit once-scoped choice. */
+export const denyMuseNativeApproval = (
+  request: TMuseApprovalRequest,
+): { readonly choiceId: string } => {
+  const deny =
+    pickChoice(request.availableChoices, ["denied", "abort"], "once") ??
+    pickChoice(request.availableChoices, ["denied", "abort"]);
+  if (deny === undefined) {
+    throw new Error(
+      "Muse offered no deny/abort choice; native tool was not approved",
+    );
+  }
+  return { choiceId: deny.choiceId };
+};
+
 /**
  * Narrow host-native approval decision.
  * - `web_search` → approve once only (`decision=approved`, `scope=once`)
@@ -266,15 +279,7 @@ export const decideMuseNativeApproval = (
       "Muse offered no approve-once choice for a registered caller tool",
     );
   }
-  const deny =
-    pickChoice(request.availableChoices, ["denied", "abort"], "once") ??
-    pickChoice(request.availableChoices, ["denied", "abort"]);
-  if (deny === undefined) {
-    throw new Error(
-      "Muse offered no deny/abort choice; native tool was not approved",
-    );
-  }
-  return { choiceId: deny.choiceId };
+  return denyMuseNativeApproval(request);
 };
 
 /** Public citation/result urls: http(s) only, no credentials, no opaque schemes. */

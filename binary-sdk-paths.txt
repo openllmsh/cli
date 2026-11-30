@@ -96,6 +96,7 @@ packages/sdk/protocol/tool-kinds.ts
 packages/sdk/protocol/transcription-encoding.ts
 packages/sdk/protocol/url-locality.ts
 packages/sdk/protocol/usage-snapshots.ts
+packages/sdk/protocol/variant-adapter.ts
 packages/sdk/protocol/vendor-cli-install.ts
 packages/sdk/protocol/video-job-plan.ts
 packages/sdk/protocol/videos.ts
@@ -208,6 +209,7 @@ packages/sdk/wire/lib/tool-kinds/types.ts
 packages/sdk/wire/lib/tool-name-map.ts
 packages/sdk/wire/lib/tool-schema.ts
 packages/sdk/wire/lib/usage-observer.ts
+packages/sdk/wire/providers/anthropic/adapter.ts
 packages/sdk/wire/providers/anthropic/adaptive-thinking.ts
 packages/sdk/wire/providers/anthropic/beta-headers.ts
 packages/sdk/wire/providers/anthropic/index.ts
@@ -215,10 +217,15 @@ packages/sdk/wire/providers/anthropic/request.ts
 packages/sdk/wire/providers/anthropic/response.ts
 packages/sdk/wire/providers/anthropic/streaming.ts
 packages/sdk/wire/providers/anthropic/web-search-domains.ts
+packages/sdk/wire/providers/chatgpt/adapter.ts
+packages/sdk/wire/providers/chatgpt/item-fields.ts
 packages/sdk/wire/providers/chatgpt/request.ts
+packages/sdk/wire/providers/chatgpt/search-item.ts
 packages/sdk/wire/providers/chatgpt/streaming.ts
 packages/sdk/wire/providers/chatgpt/web-search.ts
+packages/sdk/wire/providers/grok/adapter.ts
 packages/sdk/wire/providers/grok/web-search.ts
+packages/sdk/wire/providers/kimi/adapter.ts
 packages/sdk/wire/providers/kimi/web-search.ts
 packages/sdk/wire/providers/upstream-deny.ts
 packages/sdk/wire/providers/upstream-request.ts

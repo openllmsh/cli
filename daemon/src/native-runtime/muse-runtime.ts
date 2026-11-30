@@ -78,6 +78,7 @@ import { sandboxSpawnArgs } from "../sandbox/exec";
 import { unwrapMuseServeSpawn } from "../sandbox/policy";
 import { daemonTempDir } from "../sandbox/working-set";
 import { DAEMON_VERSION } from "../version";
+import { museApprovalChoiceOf } from "./muse-adapter";
 import type {
   TMuseFoldedItem,
   TMuseItemDelta,
@@ -90,7 +91,6 @@ import type { TMuseOverlay, TMuseWebSearchMode } from "./muse-overlay";
 import { createMuseExecutionOverlay, mkdirPrivate } from "./muse-overlay";
 import type { TMuseCallerTool, TMuseInputPart } from "./muse-request";
 import type { TMuseApprovalRequest } from "./muse-web-search";
-import { decideMuseNativeApproval } from "./muse-web-search";
 import type { TNativeRunResult } from "./types";
 import { cleanNativeSpawnEnv, PRE_COMMIT_TIMEOUT_MS } from "./types";
 
@@ -465,7 +465,7 @@ const asString = (value: unknown): string | null =>
 /** Narrow host-native policy — allow web_search once; deny everything else. */
 const decideNativeApproval = (
   request: TMuseApprovalRequest,
-): { readonly choiceId: string } => decideMuseNativeApproval(request);
+): { readonly choiceId: string } => museApprovalChoiceOf({ request });
 
 const usageFromFold = (session: {
   readonly fold: {
@@ -1804,7 +1804,7 @@ export const runMuseNative = async (
     // mode never does, since it decodes the model's raw wire response
     // itself) approves our own registered caller/MCP tools.
     session.onApproval((request) =>
-      decideMuseNativeApproval(request, callerToolNameMap),
+      museApprovalChoiceOf({ request, nameMap: callerToolNameMap }),
     );
     await withTimeout(
       confirmExactModelAndPolicy(
