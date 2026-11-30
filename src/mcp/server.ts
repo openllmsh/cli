@@ -17,9 +17,12 @@ import type {
 import {
   attachMarketplaceUpstreams,
   beginMarketplaceLoad as beginMarketplaceLoadSdk,
+  createProviderToolsUpstreams,
   createMcpServer as createSdkMcpServer,
   LAUNCH_TIMEOUT_MS,
   OPENLLM_MEMORY_BUILTIN_ID,
+  startProviderToolsRefresh,
+  syncUpstreams,
 } from "@openllmsh/sdk/mcp";
 import type { TGateway } from "../clients/gateway";
 import { fetchAccess, resolveGateway } from "../clients/gateway";
@@ -216,6 +219,20 @@ export const runMcpServer = async (
       config,
       upstreams: includedAtCreate,
     });
+    // CLI-only provider tools (claude__*, codex__*): only for a key that holds
+    // `provider_account.use`. The gateway still decides every call. Listed on
+    // connect, re-listed every 10 minutes; a change sends `list_changed`.
+    if (permissions?.includes("provider_account.use") === true) {
+      const providerTools = createProviderToolsUpstreams({
+        base: async () => (await resolveGateway()).base,
+        apiKey: config.apiKey,
+      });
+      const refresh = startProviderToolsRefresh(providerTools, () => {
+        syncUpstreams(server, providerTools.upstreams);
+      });
+      process.once("exit", refresh.stop);
+      process.stdin.once("end", refresh.stop);
+    }
     if (includedAtCreate.length > 0) attachedLate = true;
     if (!marketplaceSettled) {
       void marketplaceTask.then((connected) => {
