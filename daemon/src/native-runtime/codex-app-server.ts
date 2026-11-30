@@ -28,11 +28,13 @@ import type {
   TChatCompletionChunk,
   TServerSearchCall,
   TToolKind,
+  TToolScope,
   TUsage,
 } from "@openllmsh/sdk/protocol";
 import {
   ALWAYS_SERVED_KINDS,
   codexServiceTier,
+  PUBLIC_TOOL_SCOPES,
   suppressServedKindClientTools,
 } from "@openllmsh/sdk/protocol";
 import type { TAttemptUsage } from "@openllmsh/sdk/wire/lib/attempt-outcome";
@@ -290,6 +292,11 @@ class CodexAppServerClient {
       config?.model_context_window ?? null,
       config?.model_catalog_json ?? null,
       config?.web_search ?? null,
+      // The isolation switches (account features), by the adapter's own data:
+      // an account-scope thread is never resumed or forked by a public one.
+      ...codexAppServerAdapter.isolation.map(
+        (entry) => config?.[entry.key] ?? null,
+      ),
     ]);
     const previous =
       resumeThreadId !== null
@@ -850,6 +857,12 @@ export type TCodexNativeParams = {
    * Hosted search is live only when `web_search` is in it; omitted = off.
    */
   readonly servedKinds?: ReadonlyArray<TToolKind>;
+  /**
+   * The scopes this turn runs under (the walker's, from the verified claim).
+   * The serving account's own features are on only when they include
+   * `account`; omitted = public.
+   */
+  readonly scopes?: ReadonlySet<TToolScope>;
   readonly signal: AbortSignal;
   /** Override the pre-commit deadline (default 60s). Tests use a small value to
    *  exercise the timeout→interrupt path without a real 60s wait. */
@@ -893,6 +906,7 @@ export const effortOf = (raw: string | null): string | null => {
 export const codexThreadConfig = (
   modelContextWindow?: number | null,
   served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
+  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
 ): Record<string, unknown> => {
   if (
     modelContextWindow === undefined ||
@@ -900,12 +914,12 @@ export const codexThreadConfig = (
     !Number.isInteger(modelContextWindow) ||
     modelContextWindow <= 0
   ) {
-    return codexThreadSearchConfig(served);
+    return codexThreadSearchConfig(served, scopes);
   }
   // Match Codex's default auto-compact floor (90% of the resolved window).
   const autoCompact = Math.floor((modelContextWindow * 9) / 10);
   return {
-    ...codexThreadSearchConfig(served),
+    ...codexThreadSearchConfig(served, scopes),
     model_context_window: modelContextWindow,
     model_auto_compact_token_limit: autoCompact,
   };
@@ -921,6 +935,7 @@ export const codexBaseStartParams = (
   serviceTier?: unknown,
   modelContextWindow?: number | null,
   served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
+  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
 ): Record<string, unknown> => ({
   model: providerModelId,
   ...(serviceTier !== undefined
@@ -929,7 +944,7 @@ export const codexBaseStartParams = (
   approvalPolicy: "never",
   sandbox: "read-only",
   personality: "none",
-  config: codexThreadConfig(modelContextWindow, served),
+  config: codexThreadConfig(modelContextWindow, served, scopes),
   ...(systemText !== null ? { developerInstructions: systemText } : {}),
 });
 
@@ -978,6 +993,7 @@ export const codexToolStartParams = (
   serviceTier?: unknown,
   modelContextWindow?: number | null,
   served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
+  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
 ): Record<string, unknown> => ({
   ...codexBaseStartParams(
     providerModelId,
@@ -985,6 +1001,7 @@ export const codexToolStartParams = (
     serviceTier,
     modelContextWindow,
     served,
+    scopes,
   ),
   features: { code_mode: false, code_mode_only: false },
   experimentalRawEvents: true,
@@ -1040,6 +1057,7 @@ export const runCodexNative = async (
       params.serviceTier,
       params.modelContextWindow,
       params.servedKinds,
+      params.scopes,
     );
     threadId = await client.openThread(startParams, params.resumeThreadId);
   } catch (error) {

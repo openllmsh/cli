@@ -11,6 +11,7 @@ import { superviseSpawn } from "../child-supervisor";
 import { spawnCwd } from "../delegation/util";
 import { sandboxSpawnArgs } from "../sandbox/exec";
 import { unwrapKeychainSpawn } from "../sandbox/policy";
+import { claudeStreamJsonIsolationArgv } from "./bridge-adapters";
 
 export type TClaudeCliArgvParams = {
   readonly bin: string;
@@ -30,12 +31,9 @@ export const buildClaudeCliArgv = (params: TClaudeCliArgvParams): string[] => [
   "stream-json",
   "--include-partial-messages",
   "--verbose",
-  "--setting-sources",
-  "",
-  // Belt-and-suspenders with `--setting-sources ""`: never load an MCP server.
-  "--strict-mcp-config",
-  "--tools",
-  "",
+  // `--setting-sources ""`, `--strict-mcp-config` (never load an MCP server)
+  // and `--tools ""`: the adapter's isolation data, with its why + evidence.
+  ...claudeStreamJsonIsolationArgv(),
   "--max-turns",
   "1",
   "--model",
@@ -148,12 +146,8 @@ export const buildClaudeFacadeArgv = (
   "stream-json",
   "--include-partial-messages",
   "--verbose",
-  "--setting-sources",
-  "",
-  "--strict-mcp-config",
+  ...claudeStreamJsonIsolationArgv(),
   "--disable-slash-commands",
-  "--tools",
-  "",
   "--max-turns",
   "1",
   "--permission-mode",

@@ -52,6 +52,7 @@ import type {
   TServerSearchCall,
   TToolArrival,
   TToolHitKind,
+  TToolScope,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
 import {
@@ -65,8 +66,10 @@ import {
   FLEET_PROVIDER_HEADER,
   isFleetDeclineCause,
   isLocalKeyProviderSlug,
+  isolateThenEnable,
   mergeToolCapabilities,
   OPENLLM_CHAIN_HEADER,
+  PUBLIC_TOOL_SCOPES,
   resolveDefaultModelCaps,
   resolveModelSettings,
   SERVED_BY_DEVICE_HEADER,
@@ -286,7 +289,7 @@ import {
 import { observeTeamResponseStream } from "./team-leg-body";
 import { isTeamHop, tryDirectTeamLeg } from "./team-leg-client";
 import { currentTeamGrantFieldsOf } from "./team-request-context";
-import { observeToolAccess } from "./tool-access-observe";
+import { observeToolAccess, toolScopesOf } from "./tool-access-observe";
 import type { TTunnelToPeer } from "./tunnel-client";
 import {
   isPreDispatchTunnelError,
@@ -363,6 +366,12 @@ const ChatGptStreamEventSchema: Schema.Schema<TChatGptStreamEvent> =
 
 export type TWalkArgs = {
   readonly req: Request;
+  /**
+   * The scopes this walk runs under (public, plus account on a verified signed
+   * claim). Set by `runWalker` from the claim, never from a caller: a value a
+   * caller passes in is overwritten. Missing = public.
+   */
+  readonly toolScopes?: ReadonlySet<TToolScope>;
   readonly callerKey?: string;
   /** Fetch for local walker hops; omitted → the global fetch. */
   readonly fetchImpl?: typeof fetch;
@@ -1634,7 +1643,12 @@ export const serveSubscription = async (
   // adapter (Kimi's argument echo) is driven by the shared round loop.
   const adapter = variantAdapterFor(hop.provider, "handrolled");
   if (declaredSearch && adapter !== undefined) {
-    const enabled = adapter.enable({ form: "body", body }, ["web_search"]);
+    const enabled = isolateThenEnable(
+      adapter,
+      { form: "body", body },
+      args.toolScopes ?? PUBLIC_TOOL_SCOPES,
+      ["web_search"],
+    );
     if (enabled.form === "body") body = enabled.body;
     if (adapter.continue !== undefined) {
       return serveMultiRoundHop(
@@ -2775,7 +2789,13 @@ const tryFleetTunnel = async (
   return null;
 };
 
-export const runWalker = async (args: TWalkArgs): Promise<Response> => {
+export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
+  // The serving account's own features follow this scope (`isolate(scopes)`):
+  // account only on a verified claim, never on a header or a caller's field.
+  const args: TWalkArgs = {
+    ...walkArgs,
+    toolScopes: await toolScopesOf(walkArgs.req),
+  };
   const strategy = resolveContextOverflowStrategy(
     args.contextOverflowStrategy ??
       (args.sigParam === null ? bootstrapContextOverflowStrategy() : null),
@@ -2824,8 +2844,8 @@ export const runWalker = async (args: TWalkArgs): Promise<Response> => {
   if (!grantedTeam && hops.some((hop) => !isTeamHop(hop))) {
     observedArrivals.push("owner");
   }
-  await observeToolAccess({
-    req: args.req,
+  observeToolAccess({
+    scopes: args.toolScopes ?? PUBLIC_TOOL_SCOPES,
     wire: toolWireOfSurface(args.surface),
     rawBody: args.rawBody,
     arrivals: observedArrivals,
@@ -3726,6 +3746,7 @@ const walkPlan = async (
         continuationToken: args.req.headers.get(TOOL_SESSION_HEADER),
         executionSelection,
         servedKinds,
+        scopes: args.toolScopes ?? PUBLIC_TOOL_SCOPES,
         stripSubagentIsolation: hop.stripSubagentIsolation,
         signal: args.req.signal,
         record: (tokens, status, attempt) =>

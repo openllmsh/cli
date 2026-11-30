@@ -23,8 +23,12 @@ import type {
   TCooldownReason,
   TExecutionSelection,
   TToolKind,
+  TToolScope,
 } from "@openllmsh/sdk/protocol";
-import { formatActiveExecutionToken } from "@openllmsh/sdk/protocol";
+import {
+  formatActiveExecutionToken,
+  PUBLIC_TOOL_SCOPES,
+} from "@openllmsh/sdk/protocol";
 import type { TAttemptOutcome } from "@openllmsh/sdk/wire/lib/attempt-outcome";
 import { accumulateChunksToResponse } from "@openllmsh/sdk/wire/lib/streaming/accumulate";
 import { partialUsageFrom } from "@openllmsh/sdk/wire/lib/streaming/upstream-error";
@@ -565,6 +569,13 @@ export type TNativeServeParams = {
    * never serves a kind nobody declared.
    */
   readonly servedKinds?: ReadonlyArray<TToolKind>;
+  /**
+   * The scopes this hop runs under: the walker's, from the verified signed
+   * claim (`accountScopeOf`), public on a team hop. The serving account's own
+   * features are on only when they include `account`. Omitted (direct callers,
+   * a missing claim) = public.
+   */
+  readonly scopes?: ReadonlySet<TToolScope>;
   /** Catalog-gated client-output repair, resolved by the walker. */
   readonly stripSubagentIsolation: boolean;
   readonly signal: AbortSignal;
@@ -595,6 +606,10 @@ const textOf = (
 const servedKindsOf = (params: TNativeServeParams): ReadonlyArray<TToolKind> =>
   params.servedKinds ??
   nativeServedKindsOf(params.provider, params.surface, params.rawBody);
+
+/** The scopes this hop runs under; a missing set is public. */
+const scopesOf = (params: TNativeServeParams): ReadonlySet<TToolScope> =>
+  params.scopes ?? PUBLIC_TOOL_SCOPES;
 
 /**
  * Bootstrap-projected effective input budget for this hop. Older daemons
@@ -759,6 +774,7 @@ export const tryServeNativeRuntime = async (
       continuationToken: params.continuationToken ?? null,
       continuationIdentity: toolContinuationIdentity(),
       servedKinds: servedKindsOf(params),
+      scopes: scopesOf(params),
     });
   }
   const req = nativeRequestOf(params.canonical);
@@ -794,6 +810,7 @@ export const tryServeNativeRuntime = async (
     params.provider,
     params.providerModelId,
     servedKinds,
+    scopesOf(params),
   );
   const { prefixHash, deltaText, hasPrior } = deriveConversation(
     sessionModelKey,
@@ -890,6 +907,7 @@ export const tryServeNativeRuntime = async (
               params.providerModelId,
             ),
             servedKinds,
+            scopes: scopesOf(params),
             signal: params.signal,
             bridgeCapture: captureActive,
           });
@@ -1196,6 +1214,7 @@ const serveCapturedToolTurn = async (
           params.providerModelId,
         ),
         servedKinds: servedKindsOf(params),
+        scopes: scopesOf(params),
         signal: params.signal,
         ...(captureTool?.codexFetchImpl !== undefined
           ? { fetchImpl: captureTool.codexFetchImpl }

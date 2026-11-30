@@ -545,6 +545,7 @@ export const runCodexCapturedToolTurn = async (
           params.serviceTier,
           params.modelContextWindow,
           params.servedKinds,
+          params.scopes,
         ),
       ),
     )) as { thread?: { id?: string } };
