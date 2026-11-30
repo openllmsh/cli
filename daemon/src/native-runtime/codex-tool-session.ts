@@ -25,7 +25,7 @@
  * protocol `callId` (not positional — unlike the Claude path's earlier bug).
  */
 
-import type { TServerSearchCall } from "@openllmsh/sdk/protocol";
+import type { TServerSearchCall, TToolKind } from "@openllmsh/sdk/protocol";
 import type {
   TClientTool,
   TToolCallOut,
@@ -159,6 +159,9 @@ export type TStartCodexToolTurnParams = {
   readonly reasoningEffort: string | null;
   readonly serviceTier?: unknown;
   readonly modelContextWindow?: number | null;
+  /** The hosted kinds this turn serves; hosted search is live only with
+   *  `web_search` in it (omitted = off). */
+  readonly servedKinds?: ReadonlyArray<TToolKind>;
   readonly userText: string;
   /**
    * When true (serve selected `bridge-capture`), use the isolated capture
@@ -202,9 +205,10 @@ export const startCodexToolTurn = async (
         codexToolStartParams(
           params.providerModelId,
           params.systemText,
-          codexDynamicToolsFrom(params.tools),
+          codexDynamicToolsFrom(params.tools, params.servedKinds),
           params.serviceTier,
           params.modelContextWindow,
+          params.servedKinds,
         ),
       ),
     )) as { thread?: { id?: string } };

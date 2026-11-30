@@ -51,7 +51,6 @@ import type {
   TRequestStatus,
   TServerSearchCall,
   TToolHitKind,
-  TToolWire,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
 import {
@@ -169,7 +168,10 @@ import {
   stripAllThinkingAndDisable,
   stripMessagesThinkingBlocks,
 } from "@openllmsh/sdk/wire/lib/thinking-signature";
-import { decodeToolKinds } from "@openllmsh/sdk/wire/lib/tool-kinds/decode";
+import {
+  decodeToolKinds,
+  toolWireOfSurface,
+} from "@openllmsh/sdk/wire/lib/tool-kinds/decode";
 import {
   capabilityKindsOf,
   strippableToolKinds,
@@ -1616,9 +1618,10 @@ export const serveSubscription = async (
   // is nothing to translate for it.
   const declaredSearch =
     args.surface !== "responses" &&
-    decodeToolKinds(toolWireOf(args.surface), args.rawBody).kinds.includes(
-      "web_search",
-    );
+    decodeToolKinds(
+      toolWireOfSurface(args.surface),
+      args.rawBody,
+    ).kinds.includes("web_search");
   // The variant adapter translates the served kind into this vendor's own
   // switch (a tools-array entry for the handrolled variants); a multi-round
   // adapter (Kimi's argument echo) is driven by the shared round loop.
@@ -2970,13 +2973,6 @@ type THopContinue = typeof HOP_CONTINUE;
 const HOP_KIND_DECLINE: unique symbol = Symbol("hop-kind-decline");
 type THopKindDecline = typeof HOP_KIND_DECLINE;
 
-const toolWireOf = (surface: TWalkArgs["surface"]): TToolWire =>
-  surface === "messages"
-    ? "anthropic"
-    : surface === "responses"
-      ? "responses"
-      : "chat";
-
 const STRIPPED_TOOLS_HEADER = "x-openllm-stripped-tools";
 
 // Internal only: lets `runWalker` retain the actual overflowing hop while
@@ -3100,7 +3096,7 @@ const walkPlan = async (
   // The tool kinds the request declares, decoded ONCE from the raw body by the
   // shared decoder (never a parsed form). Each hop's verdict is checked
   // against them before anything is sent.
-  const toolWire = toolWireOf(args.surface);
+  const toolWire = toolWireOfSurface(args.surface);
   const toolDecoding = decodeToolKinds(toolWire, baseArgs.rawBody);
   const declaredToolKinds: ReadonlyArray<TToolHitKind> =
     capabilityKindsOf(toolDecoding);
@@ -3612,6 +3608,15 @@ const walkPlan = async (
     // default route declines to a later hop that maps the kind, else strips
     // it and serves; only an explicit selection refuses.
     let hopArgs = args;
+    // The hosted kinds this hop serves: what the route runs of what the request
+    // declares. The native runtime enables its vendor switches from it.
+    const servedKinds: ReadonlyArray<Exclude<TToolHitKind, "unknown">> =
+      toolVerdicts === undefined
+        ? []
+        : mergeToolCapabilities(Object.values(toolVerdicts)).served.filter(
+            (kind): kind is Exclude<TToolHitKind, "unknown"> =>
+              kind !== "unknown",
+          );
     if (
       toolVerdicts !== undefined &&
       declaredToolKinds.length > 0 &&
@@ -3687,6 +3692,7 @@ const walkPlan = async (
         // a precise wrong-owner/epoch decline rather than a misleading map miss.
         continuationToken: args.req.headers.get(TOOL_SESSION_HEADER),
         executionSelection,
+        servedKinds,
         stripSubagentIsolation: hop.stripSubagentIsolation,
         signal: args.req.signal,
         record: (tokens, status, attempt) =>

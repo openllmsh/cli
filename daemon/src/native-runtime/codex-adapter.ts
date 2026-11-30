@@ -9,7 +9,10 @@ import type {
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
 import { isolationFragmentOf, mapAdapterConfig } from "@openllmsh/sdk/protocol";
-import { CODEX_HOSTED_WEB_SEARCH_CONFIG } from "./codex-web-search";
+import {
+  CODEX_DISABLED_WEB_SEARCH_CONFIG,
+  CODEX_HOSTED_WEB_SEARCH_CONFIG,
+} from "./codex-web-search";
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -79,15 +82,16 @@ export const codexAppServerAdapter: TVariantAdapter = {
 };
 
 /**
- * The `thread/start.config` the adapter's `enable` yields for the served
- * kinds. Served today = always `web_search` (the always-on stub; the real
- * served-kind decision lands in step 4).
+ * The `thread/start.config` search fragment for the served kinds: the
+ * adapter's `enable` turns hosted search live for a served `web_search`, and
+ * anything else keeps the explicit disabled state (omitting the key would
+ * inherit Codex's own default).
  */
 export const codexThreadSearchConfig = (
-  served: ReadonlyArray<TToolKind> = ["web_search"],
+  served: ReadonlyArray<TToolKind> = [],
 ): Record<string, unknown> => {
   const enabled = codexAppServerAdapter.enable(
-    { form: "runtime", config: {} },
+    { form: "runtime", config: { ...CODEX_DISABLED_WEB_SEARCH_CONFIG } },
     served,
   );
   return enabled.form === "runtime" ? { ...enabled.config } : {};

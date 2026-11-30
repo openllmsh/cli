@@ -16,11 +16,16 @@ import type {
   TVariantToolKinds,
 } from "@openllmsh/sdk/protocol";
 import { toolCapabilityOf } from "@openllmsh/sdk/protocol";
+import {
+  decodeToolKinds,
+  toolWireOfSurface,
+} from "@openllmsh/sdk/wire/lib/tool-kinds/decode";
 import { claudeHandrolledAdapter } from "@openllmsh/sdk/wire/providers/anthropic/adapter";
 import { chatgptHandrolledAdapter } from "@openllmsh/sdk/wire/providers/chatgpt/adapter";
 import { grokHandrolledAdapter } from "@openllmsh/sdk/wire/providers/grok/adapter";
 import { kimiHandrolledAdapter } from "@openllmsh/sdk/wire/providers/kimi/adapter";
 import type { TExecutionVariant } from "./execution-registry";
+import { registeredVariantsFor } from "./execution-registry";
 import {
   antigravityAcpAdapter,
   antigravityStreamJsonAdapter,
@@ -83,3 +88,44 @@ export const toolCapabilityFor = (
     variantAdapterFor(provider, variant) ?? { kinds: {} },
     kinds,
   );
+
+/**
+ * The kinds the provider's NATIVE runtime serves out of what the request
+ * declares (decoded from the raw body). The walker passes its per-hop verdict
+ * to the runtime; a direct caller that does not derives it here, so a runtime
+ * never serves a kind nobody declared. Handrolled is not a native runtime.
+ */
+export const nativeServedKindsOf = (
+  provider: string,
+  surface: "messages" | "responses" | "chat_completions",
+  rawBody: unknown,
+): ReadonlyArray<TToolKind> => {
+  const nativeKinds = registeredVariantsFor(provider)
+    .filter((variant) => variant !== "handrolled")
+    .flatMap((variant) => Object.keys(toolKindsFor(provider, variant)));
+  return decodeToolKinds(toolWireOfSurface(surface), rawBody).kinds.filter(
+    (kind) => nativeKinds.includes(kind),
+  );
+};
+
+/**
+ * The model key a native runtime's stored session is filed under. A stored
+ * thread keeps the tool setup it was started with (a loaded resume ignores its
+ * config), so when the provider's native variants serve hosted kinds the key
+ * carries the served set: a turn with a different set never resumes it (it
+ * starts afresh with the full history), which also holds across a daemon
+ * restart, when the in-memory thread keys are gone. A provider whose native
+ * variants serve no kind keeps its key unchanged.
+ */
+export const nativeSessionModelKey = (
+  provider: string,
+  providerModelId: string,
+  served: ReadonlyArray<TToolKind>,
+): string =>
+  registeredVariantsFor(provider).some(
+    (variant) =>
+      variant !== "handrolled" &&
+      Object.keys(toolKindsFor(provider, variant)).length > 0,
+  )
+    ? `${providerModelId}|served:${[...served].sort().join(",")}`
+    : providerModelId;

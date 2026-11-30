@@ -26,7 +26,8 @@
  */
 
 import { join } from "node:path";
-import type { TChatCompletionChunk } from "@openllmsh/sdk/protocol";
+import type { TChatCompletionChunk, TToolKind } from "@openllmsh/sdk/protocol";
+import { ALWAYS_SERVED_KINDS } from "@openllmsh/sdk/protocol";
 import { logError, safeDiagnosticMessage } from "../logger";
 import { daemonTempDir } from "../sandbox/working-set";
 import type { TClientTool } from "./claude-tool-session";
@@ -140,7 +141,8 @@ export type { TCodexDynamicToolSpec };
  */
 export const codexCaptureDynamicTools = (
   tools: ReadonlyArray<TClientTool>,
-): ReadonlyArray<TCodexDynamicToolSpec> => codexDynamicToolsFrom(tools);
+  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
+): ReadonlyArray<TCodexDynamicToolSpec> => codexDynamicToolsFrom(tools, served);
 
 /**
  * Convert capture history into raw Responses items for `thread/inject_items`.
@@ -407,7 +409,10 @@ export const runCodexCapturedToolTurn = async (
     };
   }
 
-  const dynamicTools = codexCaptureDynamicTools(params.tools);
+  const dynamicTools = codexCaptureDynamicTools(
+    params.tools,
+    params.servedKinds,
+  );
   // Empty after web_search suppression is still valid: hosted search alone.
   const session = createRequestCaptureSession({
     destinationPolicy: codexCaptureDestinationPolicy({ allowLoopback: false }),
@@ -539,6 +544,7 @@ export const runCodexCapturedToolTurn = async (
           dynamicTools,
           params.serviceTier,
           params.modelContextWindow,
+          params.servedKinds,
         ),
       ),
     )) as { thread?: { id?: string } };
