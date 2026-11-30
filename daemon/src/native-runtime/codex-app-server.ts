@@ -39,11 +39,9 @@ import { sandboxSpawnArgs } from "../sandbox/exec";
 import { daemonTempDir } from "../sandbox/working-set";
 import { DAEMON_VERSION } from "../version";
 import type { TClientTool } from "./claude-tool-session";
+import { codexThreadSearchConfig } from "./codex-adapter";
 import { CodexModelContextCatalog } from "./codex-model-context";
-import {
-  CODEX_HOSTED_WEB_SEARCH_CONFIG,
-  suppressHostedSearchClientTool,
-} from "./codex-web-search";
+import { suppressHostedSearchClientTool } from "./codex-web-search";
 import type { TNativeRunResult } from "./types";
 import { cleanNativeSpawnEnv, PRE_COMMIT_TIMEOUT_MS } from "./types";
 import { codexAttemptUsage } from "./usage-presence";
@@ -818,12 +816,12 @@ export const codexThreadConfig = (
     !Number.isInteger(modelContextWindow) ||
     modelContextWindow <= 0
   ) {
-    return { ...CODEX_HOSTED_WEB_SEARCH_CONFIG };
+    return codexThreadSearchConfig();
   }
   // Match Codex's default auto-compact floor (90% of the resolved window).
   const autoCompact = Math.floor((modelContextWindow * 9) / 10);
   return {
-    ...CODEX_HOSTED_WEB_SEARCH_CONFIG,
+    ...codexThreadSearchConfig(),
     model_context_window: modelContextWindow,
     model_auto_compact_token_limit: autoCompact,
   };

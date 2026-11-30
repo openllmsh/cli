@@ -50,6 +50,7 @@ import type {
   TModelSettings,
   TRequestStatus,
   TServerSearchCall,
+  TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
 import {
   AnthropicResponse,
@@ -179,14 +180,6 @@ import {
   isChatGptResponsesTerminalEvent,
   newChatGptStreamState,
 } from "@openllmsh/sdk/wire/providers/chatgpt/streaming";
-import { withChatGptNativeSearch } from "@openllmsh/sdk/wire/providers/chatgpt/web-search";
-import { withGrokNativeSearch } from "@openllmsh/sdk/wire/providers/grok/web-search";
-import {
-  KIMI_SEARCH_MAX_ROUNDS,
-  kimiBuiltinSearchCalls,
-  kimiSearchEchoMessages,
-  withKimiBuiltinSearch,
-} from "@openllmsh/sdk/wire/providers/kimi/web-search";
 // The SINGLE (clientWire × upstreamWire) request recipe — shared with the
 // cloud runner so the two can't drift (this fork caused two regressions). See
 // `docs/proposals/unified-upstream-request-builder.md`.
@@ -288,6 +281,7 @@ import {
   sampleUsageAfterRequest,
   usageCredentialStale,
 } from "./usage-cache";
+import { variantAdapterFor } from "./variant-adapters";
 
 export const noteWalkerStreamTerminal = (opts: {
   readonly aborted: boolean;
@@ -1608,20 +1602,23 @@ export const serveSubscription = async (
   const declaredSearch =
     args.surface === "messages" &&
     declaresAnthropicServerSearchTool(args.rawBody);
-  if (declaredSearch && hop.provider === "chatgpt") {
-    body = withChatGptNativeSearch(body);
-  }
-  if (declaredSearch && hop.provider === "grok") {
-    body = withGrokNativeSearch(body);
-  }
-  if (declaredSearch && hop.provider === "kimi_code") {
-    return serveKimiBuiltinSearch(
-      hop,
-      args,
-      finalHop,
-      { url, headers, accountHash },
-      withKimiBuiltinSearch(body),
-    );
+  // The variant adapter translates the served kind into this vendor's own
+  // switch (a tools-array entry for the handrolled variants); a multi-round
+  // adapter (Kimi's argument echo) is driven by the shared round loop.
+  const adapter = variantAdapterFor(hop.provider, "handrolled");
+  if (declaredSearch && adapter !== undefined) {
+    const enabled = adapter.enable({ form: "body", body }, ["web_search"]);
+    if (enabled.form === "body") body = enabled.body;
+    if (adapter.continue !== undefined) {
+      return serveMultiRoundHop(
+        hop,
+        args,
+        finalHop,
+        { url, headers, accountHash },
+        body,
+        adapter,
+      );
+    }
   }
   const transport = { failure: null as TTransportFailure | null };
   // §4.1 cache-race probe (opt-in): only the Anthropic wire races a prompt
@@ -2193,7 +2190,7 @@ export const serveSubscription = async (
  * Moonshot never exposes the query) so the client's search counter works.
  * ONE usage row is recorded, summed across rounds.
  */
-const serveKimiBuiltinSearch = async (
+const serveMultiRoundHop = async (
   hop: THop,
   args: TWalkArgs,
   _finalHop: boolean,
@@ -2203,6 +2200,7 @@ const serveKimiBuiltinSearch = async (
     readonly accountHash: string | null;
   },
   initialBody: unknown,
+  adapter: TVariantAdapter,
 ): Promise<THopServeOutcome> => {
   const wire: TUpstreamWire = "openai";
   const clientWantsStream =
@@ -2355,18 +2353,27 @@ const serveKimiBuiltinSearch = async (
     }
     addTokens(rawJson);
 
-    const builtinCalls = kimiBuiltinSearchCalls(rawJson);
+    const nextRequest = adapter.continue?.({
+      request: { form: "body", body },
+      response: rawJson,
+      usage: { tokens_in: totals.tokens_in, tokens_out: totals.tokens_out },
+    });
+    const maxRounds = adapter.maxRounds ?? 0;
     // Round ceiling: a model STILL searching at the cap cannot be decoded as
     // a final answer (its builtin tool_calls would fail the canonical decode
     // and leak raw kimi JSON to the client) — fail explicitly instead.
-    if (builtinCalls !== null && round >= KIMI_SEARCH_MAX_ROUNDS) {
+    if (
+      nextRequest !== null &&
+      nextRequest !== undefined &&
+      round >= maxRounds
+    ) {
       recordOnce("error");
       return errorJson(
         502,
-        `kimi built-in web search exceeded the round limit (${KIMI_SEARCH_MAX_ROUNDS})`,
+        `kimi built-in web search exceeded the round limit (${maxRounds})`,
       );
     }
-    if (builtinCalls === null) {
+    if (nextRequest === null || nextRequest === undefined) {
       // FINAL round — decode canonically, attach the executed searches, and
       // re-encode for the client.
       let canonical: TChatCompletionResponse;
@@ -2435,16 +2442,10 @@ const serveKimiBuiltinSearch = async (
 
     // Echo round: report each server-executed search (query is opaque to
     // this box) and feed the arguments back verbatim.
-    for (const call of builtinCalls) {
-      executed.push({ id: call.id, query: "" });
+    executed.push(...adapter.records(rawJson));
+    if (nextRequest.form === "body") {
+      body = nextRequest.body as Record<string, unknown>;
     }
-    body = {
-      ...body,
-      messages: [
-        ...((body.messages as unknown[] | undefined) ?? []),
-        ...kimiSearchEchoMessages(rawJson, builtinCalls),
-      ],
-    };
   }
 };
 

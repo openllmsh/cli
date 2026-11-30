@@ -217,10 +217,13 @@ packages/sdk/wire/providers/anthropic/request.ts
 packages/sdk/wire/providers/anthropic/response.ts
 packages/sdk/wire/providers/anthropic/streaming.ts
 packages/sdk/wire/providers/anthropic/web-search-domains.ts
+packages/sdk/wire/providers/chatgpt/adapter.ts
 packages/sdk/wire/providers/chatgpt/request.ts
 packages/sdk/wire/providers/chatgpt/streaming.ts
 packages/sdk/wire/providers/chatgpt/web-search.ts
+packages/sdk/wire/providers/grok/adapter.ts
 packages/sdk/wire/providers/grok/web-search.ts
+packages/sdk/wire/providers/kimi/adapter.ts
 packages/sdk/wire/providers/kimi/web-search.ts
 packages/sdk/wire/providers/upstream-deny.ts
 packages/sdk/wire/providers/upstream-request.ts

@@ -3,7 +3,7 @@
  * thread config that turns hosted `web_search` on; the config and the
  * same-name function suppression live in `codex-web-search.ts`.
  */
-import type { TVariantAdapter } from "@openllmsh/sdk/protocol";
+import type { TToolKind, TVariantAdapter } from "@openllmsh/sdk/protocol";
 import { isolationFragmentOf, mapAdapterConfig } from "@openllmsh/sdk/protocol";
 import { CODEX_HOSTED_WEB_SEARCH_CONFIG } from "./codex-web-search";
 
@@ -38,4 +38,19 @@ export const codexAppServerAdapter: TVariantAdapter = {
       : req,
   // Filled in by the record-producer move (step 3b-3).
   records: () => [],
+};
+
+/**
+ * The `thread/start.config` the adapter's `enable` yields for the served
+ * kinds. Served today = always `web_search` (the always-on stub; the real
+ * served-kind decision lands in step 4).
+ */
+export const codexThreadSearchConfig = (
+  served: ReadonlyArray<TToolKind> = ["web_search"],
+): Record<string, unknown> => {
+  const enabled = codexAppServerAdapter.enable(
+    { form: "runtime", config: {} },
+    served,
+  );
+  return enabled.form === "runtime" ? { ...enabled.config } : {};
 };

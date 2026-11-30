@@ -60,6 +60,7 @@ import {
   createCaptureLoopbackProxyGuard,
   museCaptureProxyNoProxyHosts,
 } from "./capture-loopback-proxy-guard";
+import { museWebSearchModeOf } from "./muse-adapter";
 import type { TMuseToolNameMap } from "./muse-mcp-server";
 import {
   isMuseNativeToolName,
@@ -1706,7 +1707,7 @@ export const runMuseNativeCapture = async (
       // instead of leaking an unresolved `muse.web_search` function_call
       // (live-verified, see `createMuseExecutionOverlay`'s doc comment).
       // Never applied to the non-capture bridge overlay.
-      webSearchMode: "hosted",
+      webSearchMode: museWebSearchModeOf(),
       // Child-scoped only (never global/system config) — the private
       // proxy-hop guard authenticating this receiver's own loopback, since
       // its path-nonce sibling cannot reach real muse-bin (see

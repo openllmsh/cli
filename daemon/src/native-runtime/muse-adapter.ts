@@ -3,7 +3,7 @@
  * `tools.web_search.mode`; Muse's own approval narrowing lives in
  * `muse-web-search.ts`.
  */
-import type { TVariantAdapter } from "@openllmsh/sdk/protocol";
+import type { TToolKind, TVariantAdapter } from "@openllmsh/sdk/protocol";
 import { isolationFragmentOf, mapAdapterConfig } from "@openllmsh/sdk/protocol";
 
 export const museMspAdapter: TVariantAdapter = {
@@ -28,4 +28,21 @@ export const museMspAdapter: TVariantAdapter = {
       : req,
   // Filled in by the record-producer move (step 3b-3).
   records: () => [],
+};
+
+/**
+ * The overlay's `tools.web_search.mode` the adapter's `enable` yields for the
+ * served kinds, or undefined when hosted search stays off. Capture passes the
+ * always-served stub today; the real decision lands in step 4.
+ */
+export const museWebSearchModeOf = (
+  served: ReadonlyArray<TToolKind> = ["web_search"],
+): "hosted" | undefined => {
+  const enabled = museMspAdapter.enable(
+    { form: "runtime", config: {} },
+    served,
+  );
+  return enabled.form === "runtime" && enabled.config.webSearchMode === "hosted"
+    ? "hosted"
+    : undefined;
 };
