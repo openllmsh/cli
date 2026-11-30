@@ -11,10 +11,13 @@ import type {
   TBridgeVariant,
   TExecutionSelection,
   TSubscriptionProviderSlug,
+  TToolErrorCode,
+  TToolKind,
 } from "@openllmsh/sdk/protocol";
 import {
   executionSelectionBridge,
   executionSelectionHandrolled,
+  TOOL_UNSUPPORTED_CODE,
 } from "@openllmsh/sdk/protocol";
 
 export type TExecutionVariant = TBridgeVariant | "handrolled";
@@ -214,8 +217,11 @@ export type TExecutionSelectionRefusal =
        *  request-shape one). */
       readonly kind: "unsupported_execution_shape";
       readonly provider: string;
-      readonly variant: TBridgeVariant;
+      readonly variant: TExecutionVariant;
       readonly reason: string;
+      /** The declared tool kinds the route cannot run, when the refusal is
+       *  about tools (surfaced as `tool_unsupported`). */
+      readonly kinds?: readonly TToolKind[];
     };
 
 export type TExecutionSelectionResolution =
@@ -310,3 +316,10 @@ export const describeExecutionSelectionRefusal = (
   }
   return refusal.reason;
 };
+
+/** The wire error code a refusal surfaces as, when it has its own. A shape
+ *  refusal is `tool_unsupported`; the others keep their existing wording. */
+export const toolErrorCodeOf = (
+  refusal: TExecutionSelectionRefusal,
+): TToolErrorCode | null =>
+  refusal.kind === "unsupported_execution_shape" ? TOOL_UNSUPPORTED_CODE : null;
