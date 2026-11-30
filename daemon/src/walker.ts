@@ -178,6 +178,7 @@ import {
 } from "@openllmsh/sdk/wire/lib/tool-kinds/decode";
 import {
   capabilityKindsOf,
+  forceStoreOff,
   strippableToolKinds,
   stripToolKinds,
 } from "@openllmsh/sdk/wire/lib/tool-kinds/strip";
@@ -3708,6 +3709,22 @@ const walkPlan = async (
               .buffer as ArrayBuffer,
           };
         }
+      }
+    }
+    // `store: true` is normalised to false on every hop this daemon serves
+    // itself (a subscription, local-server or local-key route never keeps a
+    // stored response, whatever the key holds): rewritten, never refused. An
+    // API-key hop is forwarded to the cloud, which normalises it against the
+    // key's own permission.
+    if (toolDecoding.wantsStore) {
+      const normalised = forceStoreOff(hopArgs.rawBody);
+      if (normalised.rewritten) {
+        hopArgs = {
+          ...hopArgs,
+          rawBody: normalised.body,
+          rawBytes: new TextEncoder().encode(JSON.stringify(normalised.body))
+            .buffer as ArrayBuffer,
+        };
       }
     }
     const wire = UPSTREAM_WIRE[hop.provider];
