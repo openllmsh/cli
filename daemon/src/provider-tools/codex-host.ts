@@ -29,6 +29,7 @@ import { cliBin, cliEnv } from "../cli-paths";
 import { cliVersion } from "../delegation/spawn";
 import type { CodexAppServerClient } from "../native-runtime/codex-app-server";
 import { clientFor } from "../native-runtime/codex-app-server";
+import { isRecord } from "./is-record";
 
 /** The Codex MCP server that carries the account's connectors. */
 export const CODEX_CONNECTORS_SERVER = "codex_apps";
@@ -39,9 +40,6 @@ type TStatusTool = {
   readonly inputSchema?: unknown;
   readonly input_schema?: unknown;
 };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The `codex_apps` tools out of an `mcpServerStatus/list` result. The tools
  *  are a name-keyed map in the protocol; an array is accepted too. */

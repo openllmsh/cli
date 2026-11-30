@@ -1868,6 +1868,7 @@ const serveMuseHop = async (
       promptText: req.promptText,
       tools: req.tools,
       servedKinds,
+      scopes: scopesOf(params),
       signal: params.signal,
     };
     run = captureActive

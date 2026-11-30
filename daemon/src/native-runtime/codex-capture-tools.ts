@@ -4,7 +4,7 @@
  * Builds on the isolated text capture path:
  *   - `dynamicTools` are registered so the vendor-constructed `/responses`
  *     envelope carries caller tool schemas (hosted `web_search` collision
- *     still suppressed — see {@link suppressHostedSearchClientTool}).
+ *     still suppressed by `suppressServedKindClientTools` while `web_search` is served).
  *   - The loopback receiver captures that envelope; the builder never sees
  *     the true upstream response and never executes `item/tool/call`.
  *   - Daemon decodes Responses tool/argument/reasoning events directly.
@@ -27,7 +27,6 @@
 
 import { join } from "node:path";
 import type { TChatCompletionChunk, TToolKind } from "@openllmsh/sdk/protocol";
-import { ALWAYS_SERVED_KINDS } from "@openllmsh/sdk/protocol";
 import { logError, safeDiagnosticMessage } from "../logger";
 import { daemonTempDir } from "../sandbox/working-set";
 import type { TClientTool } from "./claude-tool-session";
@@ -141,7 +140,7 @@ export type { TCodexDynamicToolSpec };
  */
 export const codexCaptureDynamicTools = (
   tools: ReadonlyArray<TClientTool>,
-  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
+  served: ReadonlyArray<TToolKind>,
 ): ReadonlyArray<TCodexDynamicToolSpec> => codexDynamicToolsFrom(tools, served);
 
 /**

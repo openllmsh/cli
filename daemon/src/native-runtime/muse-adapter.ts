@@ -14,7 +14,6 @@ import {
   isolateThenEnable,
   isolationFragmentOf,
   mapAdapterConfig,
-  PUBLIC_TOOL_SCOPES,
 } from "@openllmsh/sdk/protocol";
 import type { TMuseToolNameMap } from "./muse-mcp-server";
 import type {
@@ -98,12 +97,11 @@ export const museMspAdapter: TVariantAdapter = {
 
 /**
  * The overlay's `tools.web_search.mode` the adapter's `enable` yields for the
- * served kinds, or undefined when hosted search stays off. Capture passes the
- * always-served stub today; the real decision lands in step 4.
+ * served kinds, or undefined when hosted search stays off.
  */
 export const museWebSearchModeOf = (
-  served: ReadonlyArray<TToolKind> = ["web_search"],
-  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
+  served: ReadonlyArray<TToolKind>,
+  scopes: ReadonlySet<TToolScope>,
 ): "hosted" | undefined => {
   const enabled = isolateThenEnable(
     museMspAdapter,
@@ -119,7 +117,7 @@ export const museWebSearchModeOf = (
 /** The vendor's choice for one Muse approval request (see `museApprove`). */
 export const museApprovalChoiceOf = (
   input: TMuseApprovalInput,
-  served: ReadonlyArray<TToolKind> = ["web_search"],
+  served: ReadonlyArray<TToolKind>,
 ): TApprovalChoice => {
   const choice = museApprove(input, served);
   if (choice === null) throw new Error("Muse approval produced no choice");

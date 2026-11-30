@@ -120,11 +120,11 @@ export type TClaudeToolServeParams = {
   /** Optional, backward-compatible continuation capability sent by the client. */
   readonly continuationToken?: string | null;
   readonly continuationIdentity?: TToolContinuationIdentity;
-  /** The hosted kinds this turn serves (the walker's shared tool decision);
-   *  omitted = none. */
-  readonly servedKinds?: ReadonlyArray<TToolKind>;
-  /** The scopes the turn runs under (omitted = public). */
-  readonly scopes?: ReadonlySet<TToolScope>;
+  /** The hosted kinds this turn serves (the walker's shared tool decision).
+   *  Required: the caller decides. */
+  readonly servedKinds: ReadonlyArray<TToolKind>;
+  /** The scopes the turn runs under (the walker's verdict). */
+  readonly scopes: ReadonlySet<TToolScope>;
   /** SDK query iterator factory (default = the real SDK). */
   readonly makeIterator?: TIteratorFactory;
 };
@@ -213,10 +213,8 @@ export const tryServeNativeToolTurn = async (
             modelContextWindow:
               lookupCatalogEntry(`${params.provider}/${params.providerModelId}`)
                 ?.input_token_limit ?? null,
-            ...(params.servedKinds !== undefined
-              ? { servedKinds: params.servedKinds }
-              : {}),
-            ...(params.scopes !== undefined ? { scopes: params.scopes } : {}),
+            servedKinds: params.servedKinds,
+            scopes: params.scopes,
             userText: seedFromHistory(params.canonical),
           });
 

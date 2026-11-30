@@ -63,6 +63,7 @@ import type {
   TChatCompletionChunk,
   TProviderModelEntry,
   TToolKind,
+  TToolScope,
 } from "@openllmsh/sdk/protocol";
 import { cliBin, cliEnv, MUSE_CREDENTIAL_BACKEND } from "../cli-paths";
 import {
@@ -466,7 +467,10 @@ const asString = (value: unknown): string | null =>
 /** Narrow host-native policy — allow web_search once; deny everything else. */
 const decideNativeApproval = (
   request: TMuseApprovalRequest,
-): { readonly choiceId: string } => museApprovalChoiceOf({ request });
+): { readonly choiceId: string } =>
+  // No turn has declared what it serves yet: host search is denied until
+  // `runMuseNative` installs the served-aware handler.
+  museApprovalChoiceOf({ request }, []);
 
 const usageFromFold = (session: {
   readonly fold: {
@@ -808,10 +812,12 @@ export type TMuseNativeParams = {
   /**
    * The hosted kinds this turn serves (the walker's shared tool decision).
    * Muse's hosted `web_search` is approved, and enabled on the capture
-   * overlay, only when it is in this set; omitted = the always-served stub.
+   * overlay, only when it is in this set. Required: the caller decides.
    * Approval of the caller's own tools never depends on it.
    */
-  readonly servedKinds?: ReadonlyArray<TToolKind>;
+  readonly servedKinds: ReadonlyArray<TToolKind>;
+  /** The scopes the turn runs under (the walker's verdict). */
+  readonly scopes: ReadonlySet<TToolScope>;
   readonly signal: AbortSignal;
   readonly precommitMs?: number;
   readonly rpcTimeoutMs?: number;

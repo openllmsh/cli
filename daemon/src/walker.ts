@@ -183,6 +183,7 @@ import {
   strippableToolKinds,
   stripToolKinds,
 } from "@openllmsh/sdk/wire/lib/tool-kinds/strip";
+import type { TToolKindDecoding } from "@openllmsh/sdk/wire/lib/tool-kinds/types";
 import {
   normalizeSchemaRefs,
   stripSchemaKeywords,
@@ -374,6 +375,11 @@ export type TWalkArgs = {
    * caller passes in is overwritten. Missing = public.
    */
   readonly toolScopes?: ReadonlySet<TToolScope>;
+  /**
+   * The tool kinds of the raw body, decoded ONCE per request by `runWalker`
+   * and handed down; a caller's value is overwritten.
+   */
+  readonly toolDecoding?: TToolKindDecoding;
   readonly callerKey?: string;
   /** Fetch for local walker hops; omitted → the global fetch. */
   readonly fetchImpl?: typeof fetch;
@@ -1626,7 +1632,7 @@ export const serveSubscription = async (
   //     searches as canonical `provider_tool_calls` → blocks + usage.
   //   - kimi_code: Moonshot's builtin `$web_search` also executes
   //     server-side, but its protocol pauses for a verbatim ARGUMENT ECHO
-  //     per search — served by `serveKimiBuiltinSearch` below (a protocol
+  //     per search — served by `serveMultiRoundHop` below (a protocol
   //     echo, not gateway agency: nothing is extracted, executed, or
   //     synthesized on this box).
   // What declares search is the shared decoder's `web_search` kind: only the
@@ -1634,12 +1640,12 @@ export const serveSubscription = async (
   // `web_search_options`), never a caller's own function of that name. A
   // Responses body carries its typed tool to the upstream verbatim, so there
   // is nothing to translate for it.
+  const requestDecoding =
+    args.toolDecoding ??
+    decodeToolKinds(toolWireOfSurface(args.surface), args.rawBody);
   const declaredSearch =
     args.surface !== "responses" &&
-    decodeToolKinds(
-      toolWireOfSurface(args.surface),
-      args.rawBody,
-    ).kinds.includes("web_search");
+    requestDecoding.kinds.includes("web_search");
   // The variant adapter translates the served kind into this vendor's own
   // switch (a tools-array entry for the handrolled variants); a multi-round
   // adapter (Kimi's argument echo) is driven by the shared round loop.
@@ -1652,10 +1658,7 @@ export const serveSubscription = async (
       ? []
       : kindsWithBrings(
           adapter.kinds,
-          decodeToolKinds(
-            toolWireOfSurface(args.surface),
-            args.rawBody,
-          ).kinds.filter((kind) => kind in adapter.kinds),
+          requestDecoding.kinds.filter((kind) => kind in adapter.kinds),
         );
   if (declaredSearch && adapter !== undefined) {
     const enabled = isolateThenEnable(
@@ -1673,6 +1676,7 @@ export const serveSubscription = async (
         { url, headers, accountHash },
         body,
         adapter,
+        wire,
       );
     }
   }
@@ -2235,7 +2239,8 @@ export const serveSubscription = async (
 };
 
 /**
- * Serve a kimi_code hop whose client declared the Anthropic server search
+ * Serve a multi-round-adapter hop (today Kimi's argument echo) whose client
+ * declared the Anthropic server search
  * tool, over Moonshot's builtin `$web_search` PROTOCOL ECHO (see
  * `@openllmsh/sdk/wire/providers/kimi/web-search`): each round's builtin
  * tool calls are answered by echoing their opaque arguments back verbatim —
@@ -2258,8 +2263,8 @@ const serveMultiRoundHop = async (
   },
   initialBody: unknown,
   adapter: TVariantAdapter,
+  wire: TUpstreamWire,
 ): Promise<THopServeOutcome> => {
-  const wire: TUpstreamWire = "openai";
   const clientWantsStream =
     (args.rawBody as { stream?: unknown } | null)?.stream === true;
   const clientWire = clientWireOf(args.surface);
@@ -2323,7 +2328,7 @@ const serveMultiRoundHop = async (
       recordOnce("error");
       return errorJson(
         502,
-        "kimi built-in web search: continuation round failed (network)",
+        "built-in web search: continuation round failed (network)",
       );
     }
     if (!resp.ok) {
@@ -2418,7 +2423,7 @@ const serveMultiRoundHop = async (
     const maxRounds = adapter.maxRounds ?? 0;
     // Round ceiling: a model STILL searching at the cap cannot be decoded as
     // a final answer (its builtin tool_calls would fail the canonical decode
-    // and leak raw kimi JSON to the client) — fail explicitly instead.
+    // and leak raw vendor JSON to the client) — fail explicitly instead.
     if (
       nextRequest !== null &&
       nextRequest !== undefined &&
@@ -2427,7 +2432,7 @@ const serveMultiRoundHop = async (
       recordOnce("error");
       return errorJson(
         502,
-        `kimi built-in web search exceeded the round limit (${maxRounds})`,
+        `built-in web search exceeded the round limit (${maxRounds})`,
       );
     }
     if (nextRequest === null || nextRequest === undefined) {
@@ -2811,6 +2816,10 @@ export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
   const args: TWalkArgs = {
     ...walkArgs,
     toolScopes: await toolScopesOf(walkArgs.req),
+    toolDecoding: decodeToolKinds(
+      toolWireOfSurface(walkArgs.surface),
+      walkArgs.rawBody,
+    ),
   };
   const strategy = resolveContextOverflowStrategy(
     args.contextOverflowStrategy ??
@@ -3166,7 +3175,8 @@ const walkPlan = async (
   // shared decoder (never a parsed form). Each hop's verdict is checked
   // against them before anything is sent.
   const toolWire = toolWireOfSurface(args.surface);
-  const toolDecoding = decodeToolKinds(toolWire, baseArgs.rawBody);
+  const toolDecoding =
+    args.toolDecoding ?? decodeToolKinds(toolWire, baseArgs.rawBody);
   const declaredToolKinds: ReadonlyArray<TToolHitKind> =
     capabilityKindsOf(toolDecoding);
   const strippableKinds = strippableToolKinds(toolDecoding);

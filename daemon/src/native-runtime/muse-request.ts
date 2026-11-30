@@ -17,10 +17,7 @@ import type {
   TChatCompletionRequest,
   TToolKind,
 } from "@openllmsh/sdk/protocol";
-import {
-  ALWAYS_SERVED_KINDS,
-  suppressServedKindClientTools,
-} from "@openllmsh/sdk/protocol";
+import { suppressServedKindClientTools } from "@openllmsh/sdk/protocol";
 
 /** Official MSP turn input part (`TurnInputPart` in `@muse-code/sdk`). */
 export type TMuseInputPart =
@@ -206,7 +203,7 @@ export const museInputParts = (
  */
 export const museRequestOf = (
   canonical: TChatCompletionRequest,
-  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
+  served: ReadonlyArray<TToolKind>,
 ): TMuseRequest => {
   if (
     canonical.response_format !== undefined &&

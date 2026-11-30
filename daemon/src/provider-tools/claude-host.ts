@@ -22,9 +22,7 @@ import { cliVersion } from "../delegation/spawn";
 import { artifactRefusal, withArtifactFile } from "./artifact-adapter";
 import type { ClaudeMcpServeSession } from "./claude-mcp-serve";
 import { claudeMcpServeSession } from "./claude-mcp-serve";
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+import { isRecord } from "./is-record";
 
 const callResultOf = (raw: unknown): TProviderToolCallResult => {
   const result = isRecord(raw) ? raw : {};

@@ -34,7 +34,6 @@
  */
 
 import type { TProviderToolRecord } from "@openllmsh/sdk/protocol";
-import { suppressAlwaysServedClientTools } from "@openllmsh/sdk/protocol";
 import type { TMuseToolNameMap } from "./muse-mcp-server";
 
 /** MSP approval choice fields this policy reads. */
@@ -160,15 +159,6 @@ export const isHostNativeWebSearchApproval = (
   // Missing / invalid / pattern-shaped / protected rawArgs never approve.
   return webSearchQueryOf(request.rawArgs) !== null;
 };
-
-/**
- * Drop a caller function tool literally named `web_search` so the Muse
- * host-native search owns the turn (Codex `suppressHostedSearchClientTool`
- * parity). Other caller tools — including ones whose names merely contain
- * "search" — stay registered for MCP handoff.
- */
-export const suppressMuseHostedSearchClientTool =
-  suppressAlwaysServedClientTools;
 
 const pickChoice = (
   choices: ReadonlyArray<TMuseApprovalChoice>,

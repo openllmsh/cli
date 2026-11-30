@@ -68,13 +68,6 @@ export const toolKindsFor = (
   variant: TExecutionVariant,
 ): TVariantToolKinds => variantAdapterFor(provider, variant)?.kinds ?? {};
 
-/** True when the (provider, variant) adapter serves `kind`. */
-export const variantServesKind = (
-  provider: string,
-  variant: TExecutionVariant,
-  kind: TToolKind,
-): boolean => kind in toolKindsFor(provider, variant);
-
 /**
  * What the (provider, variant) route can run of the declared `kinds`
  * (`served` / `ignored` / `unsupported`). A pair with no adapter serves
@@ -122,7 +115,7 @@ export const nativeSessionModelKey = (
   provider: string,
   providerModelId: string,
   served: ReadonlyArray<TToolKind>,
-  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
+  scopes: ReadonlySet<TToolScope>,
 ): string => {
   const nativeVariants = registeredVariantsFor(provider).filter(
     (variant) => variant !== "handrolled",

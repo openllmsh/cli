@@ -13,7 +13,6 @@ import {
   isolateThenEnable,
   isolationFragmentOf,
   mapAdapterConfig,
-  PUBLIC_TOOL_SCOPES,
 } from "@openllmsh/sdk/protocol";
 import {
   CODEX_DISABLED_WEB_SEARCH_CONFIG,
@@ -116,8 +115,8 @@ export const codexAppServerAdapter: TVariantAdapter = {
  * inherit Codex's own default).
  */
 export const codexThreadSearchConfig = (
-  served: ReadonlyArray<TToolKind> = [],
-  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
+  served: ReadonlyArray<TToolKind>,
+  scopes: ReadonlySet<TToolScope>,
 ): Record<string, unknown> => {
   // `isolate(scopes)` first (account features off unless `account`), then the
   // served kinds' `enable`.

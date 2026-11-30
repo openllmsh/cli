@@ -46,7 +46,11 @@
  */
 
 import { existsSync } from "node:fs";
-import type { TChatCompletionChunk, TToolKind } from "@openllmsh/sdk/protocol";
+import type {
+  TChatCompletionChunk,
+  TToolKind,
+  TToolScope,
+} from "@openllmsh/sdk/protocol";
 import { decodeProviderEventStream } from "@openllmsh/sdk/wire/lib/streaming/provider-decode";
 import type { TChatGptStreamEvent } from "@openllmsh/sdk/wire/providers/chatgpt/streaming";
 import {
@@ -1600,8 +1604,10 @@ export type TMuseNativeCaptureParams = {
   readonly promptText: string;
   readonly tools?: ReadonlyArray<TMuseCallerTool>;
   /** The hosted kinds this turn serves; hosted search is turned on only when
-   *  `web_search` is in it (omitted = the always-served stub). */
-  readonly servedKinds?: ReadonlyArray<TToolKind>;
+   *  `web_search` is in it. Required: the caller decides. */
+  readonly servedKinds: ReadonlyArray<TToolKind>;
+  /** The scopes the turn runs under (the walker's verdict). */
+  readonly scopes: ReadonlySet<TToolScope>;
   readonly signal: AbortSignal;
   readonly precommitMs?: number;
   readonly rpcTimeoutMs?: number;
@@ -1710,7 +1716,7 @@ export const runMuseNativeCapture = async (
       // instead of leaking an unresolved `muse.web_search` function_call
       // (live-verified, see `createMuseExecutionOverlay`'s doc comment).
       // Never applied to the non-capture bridge overlay.
-      webSearchMode: museWebSearchModeOf(params.servedKinds),
+      webSearchMode: museWebSearchModeOf(params.servedKinds, params.scopes),
       // Child-scoped only (never global/system config) — the private
       // proxy-hop guard authenticating this receiver's own loopback, since
       // its path-nonce sibling cannot reach real muse-bin (see

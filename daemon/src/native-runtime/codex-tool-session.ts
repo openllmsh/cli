@@ -164,11 +164,11 @@ export type TStartCodexToolTurnParams = {
   readonly serviceTier?: unknown;
   readonly modelContextWindow?: number | null;
   /** The hosted kinds this turn serves; hosted search is live only with
-   *  `web_search` in it (omitted = off). */
-  readonly servedKinds?: ReadonlyArray<TToolKind>;
+   *  `web_search` in it. Required: the caller decides. */
+  readonly servedKinds: ReadonlyArray<TToolKind>;
   /** The scopes this turn runs under; the serving account's features are on
-   *  only with `account` (omitted = public). */
-  readonly scopes?: ReadonlySet<TToolScope>;
+   *  only with `account`. Required: the walker's verdict. */
+  readonly scopes: ReadonlySet<TToolScope>;
   readonly userText: string;
   /**
    * When true (serve selected `bridge-capture`), use the isolated capture

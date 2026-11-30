@@ -137,19 +137,6 @@ export const registeredVariantsFor = (
   provider: string,
 ): readonly TExecutionVariant[] => registrationFor(provider)?.variants ?? [];
 
-/**
- * The adapters a provider's variants name, `<provider>:<variant>` each (issue
- * #1120 §3). Naming only: the adapter code lives with the runtime/wire modules
- * and `./variant-adapters.ts` resolves the names, so this registry never
- * imports a runtime.
- */
-export const adapterIdsFor = (
-  provider: TSubscriptionProviderSlug,
-): readonly TVariantAdapterId[] =>
-  (registrationFor(provider)?.variants ?? []).map((variant) =>
-    variantAdapterIdOf(provider, variant),
-  );
-
 export const providerSupportsVariant = (
   provider: string,
   variant: TExecutionVariant,
@@ -331,10 +318,3 @@ export const describeExecutionSelectionRefusal = (
   }
   return refusal.reason;
 };
-
-/** The wire error code a refusal surfaces as, when it has its own. A shape
- *  refusal is `tool_unsupported`; the others keep their existing wording. */
-export const toolErrorCodeOf = (
-  refusal: TExecutionSelectionRefusal,
-): TToolErrorCode | null =>
-  refusal.kind === "unsupported_execution_shape" ? TOOL_UNSUPPORTED_CODE : null;

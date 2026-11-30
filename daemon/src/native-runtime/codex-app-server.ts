@@ -32,9 +32,7 @@ import type {
   TUsage,
 } from "@openllmsh/sdk/protocol";
 import {
-  ALWAYS_SERVED_KINDS,
   codexServiceTier,
-  PUBLIC_TOOL_SCOPES,
   suppressServedKindClientTools,
 } from "@openllmsh/sdk/protocol";
 import type { TAttemptUsage } from "@openllmsh/sdk/wire/lib/attempt-outcome";
@@ -857,15 +855,16 @@ export type TCodexNativeParams = {
   readonly modelContextWindow?: number | null;
   /**
    * The hosted kinds this turn serves (the walker's shared tool decision).
-   * Hosted search is live only when `web_search` is in it; omitted = off.
+   * Hosted search is live only when `web_search` is in it. Required: the
+   * caller decides, nothing defaults it.
    */
-  readonly servedKinds?: ReadonlyArray<TToolKind>;
+  readonly servedKinds: ReadonlyArray<TToolKind>;
   /**
    * The scopes this turn runs under (the walker's, from the verified claim).
    * The serving account's own features are on only when they include
-   * `account`; omitted = public.
+   * `account`. Required: the walker's verdict, never a default.
    */
-  readonly scopes?: ReadonlySet<TToolScope>;
+  readonly scopes: ReadonlySet<TToolScope>;
   readonly signal: AbortSignal;
   /** Override the pre-commit deadline (default 60s). Tests use a small value to
    *  exercise the timeout→interrupt path without a real 60s wait. */
@@ -907,9 +906,9 @@ export const effortOf = (raw: string | null): string | null => {
  * `ref/codex-rust-v0.144.1` `Config.model_context_window`).
  */
 export const codexThreadConfig = (
-  modelContextWindow?: number | null,
-  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
-  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
+  modelContextWindow: number | null | undefined,
+  served: ReadonlyArray<TToolKind>,
+  scopes: ReadonlySet<TToolScope>,
 ): Record<string, unknown> => {
   if (
     modelContextWindow === undefined ||
@@ -935,10 +934,10 @@ export const codexThreadConfig = (
 export const codexBaseStartParams = (
   providerModelId: string,
   systemText: string | null,
-  serviceTier?: unknown,
-  modelContextWindow?: number | null,
-  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
-  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
+  serviceTier: unknown,
+  modelContextWindow: number | null | undefined,
+  served: ReadonlyArray<TToolKind>,
+  scopes: ReadonlySet<TToolScope>,
 ): Record<string, unknown> => ({
   model: providerModelId,
   ...(serviceTier !== undefined
@@ -969,7 +968,7 @@ export type TCodexDynamicToolSpec = {
  */
 export const codexDynamicToolsFrom = (
   tools: ReadonlyArray<TClientTool>,
-  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
+  served: ReadonlyArray<TToolKind>,
 ): ReadonlyArray<TCodexDynamicToolSpec> =>
   suppressServedKindClientTools(tools, served).map((t) => ({
     type: "function" as const,
@@ -993,10 +992,10 @@ export const codexToolStartParams = (
   providerModelId: string,
   systemText: string | null,
   dynamicTools: ReadonlyArray<TCodexDynamicToolSpec>,
-  serviceTier?: unknown,
-  modelContextWindow?: number | null,
-  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
-  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
+  serviceTier: unknown,
+  modelContextWindow: number | null | undefined,
+  served: ReadonlyArray<TToolKind>,
+  scopes: ReadonlySet<TToolScope>,
 ): Record<string, unknown> => ({
   ...codexBaseStartParams(
     providerModelId,

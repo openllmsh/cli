@@ -26,8 +26,6 @@
  * served set (`nativeSessionModelKey`), which also covers a daemon restart.
  */
 
-import { suppressAlwaysServedClientTools } from "@openllmsh/sdk/protocol";
-
 /**
  * The part of `thread/start.config` that holds in BOTH states:
  * `features.standalone_web_search: false` keeps the request on the hosted
@@ -56,15 +54,3 @@ export const CODEX_DISABLED_WEB_SEARCH_CONFIG: Readonly<
   ...CODEX_WEB_SEARCH_BASE_CONFIG,
   web_search: "disabled",
 };
-
-/**
- * Hosted search and a client-executed `web_search` function must stay
- * mutually exclusive on one turn — exactly one search owner (the reference
- * OpenClaw rule). This is the always-served form (kept for the contract that
- * pins the one shared function); a turn's real rule is
- * `suppressServedKindClientTools(tools, served)`: when hosted search is
- * served, a client function tool named `web_search` is dropped from
- * `dynamicTools` registration; when it is not, the caller's own function
- * reaches the model. Every other client tool passes through unchanged.
- */
-export const suppressHostedSearchClientTool = suppressAlwaysServedClientTools;
