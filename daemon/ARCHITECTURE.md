@@ -847,6 +847,17 @@ silent signaling timeouts. Detail lives in
   treated as same-user. The daemon also advertises
   `team_serve` on mux caps, bootstrap caps, and `control_caps` when the kill
   switch is on.
+- `permission-claim.ts` — `accountScopeOf(req)` answers "may this request use
+  this device's own provider accounts?" from ONE source: a cloud-signed
+  permission claim addressed to this device (bootstrap `permission_claim_key`
+  + `device_key_id` as `aud`). It reads the claim from every arrival: the
+  signed plan (`plan-binding.ts`, with the plan's signed `rev:` line) or the
+  caller's cached claim (`loopback-claim-cache.ts`, keyed by
+  `sha256(callerKey)`, dropped on a `policy_rev` change) on loopback; the
+  stream OPEN's `permission_claim` field (captured by `tunnel-server.ts`) for
+  daemon and browser consumers; never on a team leg. No valid claim means
+  public only. It never reads `x-openllm-tunneled` or any caller-set header.
+  Nothing enforces the scope yet.
 - `device-access-verify.ts` verifies device grants signed by the account
   **device-control key** (phrase-derived in the browser, never from the DEK —
   so the cloud cannot sign) with node:crypto: ts window + nonce map + optional
