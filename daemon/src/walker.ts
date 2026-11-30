@@ -3549,6 +3549,13 @@ const walkPlan = async (
   // A failed final-hop answer held back for the recovery pass.
   let heldFinal: { readonly hop: THop; readonly served: THopServed } | null =
     null;
+  // A later hop's terminal non-ok answer held while a kind-decline come-back is
+  // pending: the declining hop may still serve with the kind stripped, and this
+  // answer is returned only when that come-back also fails.
+  let heldLaterTerminal: {
+    readonly hop: THop;
+    readonly response: Response;
+  } | null = null;
   let requeuedSkipped = false;
   const preserveTerminalResponse = (
     response: Response | undefined,
@@ -4410,6 +4417,20 @@ const walkPlan = async (
         heldFinal = { hop, served };
         break;
       }
+      // A later hop's terminal refusal while a kind decline is pending: hold it
+      // for the come-back (never a success, an abort, a capture-owned/uncertain
+      // terminal, or anything already streaming).
+      if (
+        kindDeclines.length > 0 &&
+        served.servedLocally &&
+        served.response.status >= 400 &&
+        served.response.status < 499 &&
+        !served.response.headers.has(CONTEXT_OVERFLOW_HOP_HEADER) &&
+        !args.req.signal.aborted
+      ) {
+        heldFinal = { hop, served };
+        break;
+      }
       return commitSubscriptionServe(hop, served);
     }
     // Team hop: dial the supplier device directly. The cloud never tunnels a
@@ -4547,13 +4568,21 @@ const walkPlan = async (
         return withHopTrailHeaders(firstTerminalResponse);
       }
     }
-    return withHopTrailHeaders(
-      new Response(resp.body, {
-        status: resp.status,
-        headers: passthroughHeaders(resp),
-      }),
-      hop,
-    );
+    const finalResponse = new Response(resp.body, {
+      status: resp.status,
+      headers: passthroughHeaders(resp),
+    });
+    if (
+      !resp.ok &&
+      kindDeclines.length > 0 &&
+      resp.status !== 499 &&
+      !resp.headers.has(CONTEXT_OVERFLOW_HOP_HEADER) &&
+      !args.req.signal.aborted
+    ) {
+      heldLaterTerminal = { hop, response: finalResponse };
+      break;
+    }
+    return withHopTrailHeaders(finalResponse, hop);
   }
   // ── Recovery pass ─────────────────────────────────────────────────────
   // The whole chain walked to a terminal failure, but some subscription hops
@@ -4696,11 +4725,15 @@ const walkPlan = async (
     if (
       served !== HOP_CONTINUE &&
       served !== HOP_KIND_DECLINE &&
-      (served.response.ok || heldFinal === null)
+      (served.response.ok || (heldFinal === null && heldLaterTerminal === null))
     ) {
       if (heldFinal !== null) {
         void heldFinal.served.response.body?.cancel().catch(() => {});
         heldFinal = null;
+      }
+      if (heldLaterTerminal !== null) {
+        void heldLaterTerminal.response.body?.cancel().catch(() => {});
+        heldLaterTerminal = null;
       }
       return commitSubscriptionServe(firstDecline.hop, served);
     }
@@ -4720,6 +4753,12 @@ const walkPlan = async (
   }
   if (heldFinal !== null) {
     return commitSubscriptionServe(heldFinal.hop, heldFinal.served);
+  }
+  if (heldLaterTerminal !== null) {
+    return withHopTrailHeaders(
+      heldLaterTerminal.response,
+      heldLaterTerminal.hop,
+    );
   }
   // An explicit selection refused a kind and nothing else failed or served:
   // surface the refusal itself, not a generic all-hops-failed.
