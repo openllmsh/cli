@@ -62,6 +62,7 @@ import {
 import type {
   TChatCompletionChunk,
   TProviderModelEntry,
+  TToolKind,
 } from "@openllmsh/sdk/protocol";
 import { cliBin, cliEnv, MUSE_CREDENTIAL_BACKEND } from "../cli-paths";
 import {
@@ -804,6 +805,13 @@ export type TMuseNativeParams = {
   readonly promptText: string;
   /** Caller function tools exposed via the per-request loopback MCP server. */
   readonly tools?: ReadonlyArray<TMuseCallerTool>;
+  /**
+   * The hosted kinds this turn serves (the walker's shared tool decision).
+   * Muse's hosted `web_search` is approved, and enabled on the capture
+   * overlay, only when it is in this set; omitted = the always-served stub.
+   * Approval of the caller's own tools never depends on it.
+   */
+  readonly servedKinds?: ReadonlyArray<TToolKind>;
   readonly signal: AbortSignal;
   readonly precommitMs?: number;
   readonly rpcTimeoutMs?: number;
@@ -1804,7 +1812,10 @@ export const runMuseNative = async (
     // mode never does, since it decodes the model's raw wire response
     // itself) approves our own registered caller/MCP tools.
     session.onApproval((request) =>
-      museApprovalChoiceOf({ request, nameMap: callerToolNameMap }),
+      museApprovalChoiceOf(
+        { request, nameMap: callerToolNameMap },
+        params.servedKinds,
+      ),
     );
     await withTimeout(
       confirmExactModelAndPolicy(

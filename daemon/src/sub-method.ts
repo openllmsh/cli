@@ -19,13 +19,18 @@
  * also supports `handrolled`.
  */
 
-import type { TExecutionSelection } from "@openllmsh/sdk/protocol";
+import type {
+  TExecutionSelection,
+  TToolCapability,
+  TToolHitKind,
+} from "@openllmsh/sdk/protocol";
 import {
   defaultExecutionSelectionFor,
   isExplicitOnlyVariant,
   providerSupportsVariant,
   registeredVariantsFor,
 } from "./execution-registry";
+import { toolCapabilityFor } from "./variant-adapters";
 
 /** A local transport the walker may attempt for one hop. */
 export type THopTransport = "native" | "handrolled";
@@ -48,7 +53,15 @@ export type ResolveHopExecutionParams = {
   readonly executionPreference: TExecutionSelection | null;
   readonly executionOverrides: Readonly<Record<string, TExecutionSelection>>;
   readonly originator?: { readonly isClaudeCode: boolean };
+  /** The tool kinds the request declares (the shared decoder's hits). When
+   *  given, the result also carries `selectionOrigin` and `toolVerdicts`. */
+  readonly kinds?: ReadonlyArray<TToolHitKind>;
 };
+
+/** Who chose the route: a configured selection (explicit: it refuses what it
+ *  cannot run) or the registry / caller policy default (it declines, never
+ *  substitutes). */
+export type TSelectionOrigin = "explicit" | "default";
 
 export type THopExecution = {
   /** Ordered local transports; empty = local-exhausted (walker tries fleet). */
@@ -56,6 +69,13 @@ export type THopExecution = {
   /** The concrete vendor selection `native` dispatches; null when the hop
    *  has no native transport. */
   readonly executionSelection: TExecutionSelection | null;
+  /** Present only when `kinds` was given. */
+  readonly selectionOrigin?: TSelectionOrigin;
+  /** Per transport, what the route can run of the declared `kinds`. Present
+   *  only when `kinds` was given. */
+  readonly toolVerdicts?: Readonly<
+    Partial<Record<THopTransport, TToolCapability>>
+  >;
 };
 
 const LOCAL_EXHAUSTED: THopExecution = {
@@ -107,35 +127,84 @@ const fromDefault = (
  *
  * Unknown providers have no registration → empty methods (fleet).
  */
-export const resolveHopExecution = ({
+type TResolvedBase = {
+  readonly execution: THopExecution;
+  readonly origin: TSelectionOrigin;
+};
+
+const byPolicy = (execution: THopExecution): TResolvedBase => ({
+  execution,
+  origin: "default",
+});
+
+const configured = (execution: THopExecution): TResolvedBase => ({
+  execution,
+  origin: "explicit",
+});
+
+const resolveBase = ({
   provider,
   executionPreference,
   executionOverrides,
   originator,
-}: ResolveHopExecutionParams): THopExecution => {
-  if (registeredVariantsFor(provider).length === 0) return LOCAL_EXHAUSTED;
+}: ResolveHopExecutionParams): TResolvedBase => {
+  if (registeredVariantsFor(provider).length === 0) {
+    return byPolicy(LOCAL_EXHAUSTED);
+  }
   if (provider === "claude_code" && originator?.isClaudeCode === true) {
-    return { methods: ["handrolled"], executionSelection: null };
+    return byPolicy({ methods: ["handrolled"], executionSelection: null });
   }
   const override = executionOverrides[provider];
   const requested = override ?? executionPreference;
-  if (requested === null) return fromDefault(provider, originator);
+  if (requested === null) return byPolicy(fromDefault(provider, originator));
   // A global preference never selects a provider's explicit-only variant.
   if (
     override === undefined &&
     requested.kind === "bridge" &&
     isExplicitOnlyVariant(provider, requested.variant)
   ) {
-    return fromDefault(provider, originator);
+    return byPolicy(fromDefault(provider, originator));
   }
   if (requested.kind === "bridge") {
     // Never turn a refused concrete variant into a successful handrolled call.
-    return nativeThenMaybeHandrolled(provider, requested, false);
+    return configured(nativeThenMaybeHandrolled(provider, requested, false));
   }
   const handrolledAllowed =
     providerSupportsVariant(provider, "handrolled") &&
     provider !== "claude_code";
   return handrolledAllowed
-    ? { methods: ["handrolled"], executionSelection: null }
-    : fromDefault(provider, originator);
+    ? configured({ methods: ["handrolled"], executionSelection: null })
+    : byPolicy(fromDefault(provider, originator));
+};
+
+const verdictsOf = (
+  provider: string,
+  execution: THopExecution,
+  kinds: ReadonlyArray<TToolHitKind>,
+): Readonly<Partial<Record<THopTransport, TToolCapability>>> => {
+  const verdicts: Partial<Record<THopTransport, TToolCapability>> = {};
+  for (const method of execution.methods) {
+    const variant =
+      method === "handrolled"
+        ? "handrolled"
+        : execution.executionSelection?.kind === "bridge"
+          ? execution.executionSelection.variant
+          : null;
+    if (variant !== null) {
+      verdicts[method] = toolCapabilityFor(provider, variant, kinds);
+    }
+  }
+  return verdicts;
+};
+
+export const resolveHopExecution = (
+  params: ResolveHopExecutionParams,
+): THopExecution => {
+  const { execution, origin } = resolveBase(params);
+  if (params.kinds === undefined) return execution;
+  return {
+    ...execution,
+    selectionOrigin: origin,
+    toolVerdicts: verdictsOf(params.provider, execution, params.kinds),
+  };
 };

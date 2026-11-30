@@ -50,6 +50,7 @@ import type {
   TModelSettings,
   TRequestStatus,
   TServerSearchCall,
+  TToolHitKind,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
 import {
@@ -57,20 +58,22 @@ import {
   ChatCompletionChunk,
   cooldownPolicyFor,
   daemonPlanSigningPayload,
+  decideHopTools,
   FLEET_DECLINE_HEADER,
   FLEET_MODEL_HEADER,
   FLEET_PROVIDER_HEADER,
   isFleetDeclineCause,
   isLocalKeyProviderSlug,
+  mergeToolCapabilities,
   OPENLLM_CHAIN_HEADER,
   resolveDefaultModelCaps,
   resolveModelSettings,
   SERVED_BY_DEVICE_HEADER,
   TOOL_SESSION_HEADER,
+  TOOL_UNSUPPORTED_CODE,
   TUNNELED_REQUEST_HEADER,
   TUNNELED_REQUEST_VALUE,
 } from "@openllmsh/sdk/protocol";
-import { declaresAnthropicServerSearchTool } from "@openllmsh/sdk/wire/adapters/messages/request";
 import type { TCompactionSurface } from "@openllmsh/sdk/wire/features/compaction/compact-request";
 import { compactRequestToFit } from "@openllmsh/sdk/wire/features/compaction/compact-request";
 import {
@@ -165,6 +168,15 @@ import {
   stripAllThinkingAndDisable,
   stripMessagesThinkingBlocks,
 } from "@openllmsh/sdk/wire/lib/thinking-signature";
+import {
+  decodeToolKinds,
+  toolWireOfSurface,
+} from "@openllmsh/sdk/wire/lib/tool-kinds/decode";
+import {
+  capabilityKindsOf,
+  strippableToolKinds,
+  stripToolKinds,
+} from "@openllmsh/sdk/wire/lib/tool-kinds/strip";
 import {
   normalizeSchemaRefs,
   stripSchemaKeywords,
@@ -1603,9 +1615,17 @@ export const serveSubscription = async (
   //     per search — served by `serveKimiBuiltinSearch` below (a protocol
   //     echo, not gateway agency: nothing is extracted, executed, or
   //     synthesized on this box).
+  // What declares search is the shared decoder's `web_search` kind: only the
+  // typed server tool on any client wire (Anthropic `web_search_*`, Chat
+  // `web_search_options`), never a caller's own function of that name. A
+  // Responses body carries its typed tool to the upstream verbatim, so there
+  // is nothing to translate for it.
   const declaredSearch =
-    args.surface === "messages" &&
-    declaresAnthropicServerSearchTool(args.rawBody);
+    args.surface !== "responses" &&
+    decodeToolKinds(
+      toolWireOfSurface(args.surface),
+      args.rawBody,
+    ).kinds.includes("web_search");
   // The variant adapter translates the served kind into this vendor's own
   // switch (a tools-array entry for the handrolled variants); a multi-round
   // adapter (Kimi's argument echo) is driven by the shared round loop.
@@ -2960,6 +2980,16 @@ const processAffinity = createAffinityMemory();
 const HOP_CONTINUE: unique symbol = Symbol("hop-continue");
 type THopContinue = typeof HOP_CONTINUE;
 
+// Returned by `serveSubscriptionHop` when the shared tool decision DECLINED the
+// hop: it cannot run a declared kind and a later hop in the plan maps it. The
+// hop was never dialled, so sibling accounts and the fleet are not tried and
+// no failure is reported; the walker may come back to it, stripped, once the
+// walk ends unserved.
+const HOP_KIND_DECLINE: unique symbol = Symbol("hop-kind-decline");
+type THopKindDecline = typeof HOP_KIND_DECLINE;
+
+const STRIPPED_TOOLS_HEADER = "x-openllm-stripped-tools";
+
 // Internal only: lets `runWalker` retain the actual overflowing hop while
 // `walkPlan` continues to return a Response for its normal path. It is removed
 // before any terminal response reaches the localhost client.
@@ -3078,6 +3108,46 @@ const walkPlan = async (
   const requestedExecutionSelection = activeExecutionSelection();
   const executionSelectionOverrides = activeExecutionSelectionOverrides();
 
+  // The tool kinds the request declares, decoded ONCE from the raw body by the
+  // shared decoder (never a parsed form). Each hop's verdict is checked
+  // against them before anything is sent.
+  const toolWire = toolWireOfSurface(args.surface);
+  const toolDecoding = decodeToolKinds(toolWire, baseArgs.rawBody);
+  const declaredToolKinds: ReadonlyArray<TToolHitKind> =
+    capabilityKindsOf(toolDecoding);
+  const strippableKinds = strippableToolKinds(toolDecoding);
+  const hopKeyOf = (hop: THop): string => `${hop.provider}|${hop.modelId}`;
+  // What each hop stripped before it served, for `x-openllm-stripped-tools`.
+  const strippedByHop = new Map<string, ReadonlyArray<TToolHitKind>>();
+  // Does a LATER hop map `kind`? A hop the walker can inspect (a local
+  // subscription) answers from its own route's verdict; one it cannot (an
+  // API-key, team or local-server hop) is treated as "may map", and the
+  // come-back catches a miss.
+  const hopMapsKind = (later: THop, kind: TToolHitKind): boolean => {
+    if (!isOAuthSlug(later.provider)) return true;
+    const { toolVerdicts } = resolveHopExecution({
+      provider: later.provider,
+      executionPreference: requestedExecutionSelection,
+      executionOverrides: executionSelectionOverrides,
+      originator: { isClaudeCode: claudeCodeOriginator },
+      kinds: [kind],
+    });
+    return Object.values(toolVerdicts ?? {}).some((verdict) =>
+      verdict.served.includes(kind),
+    );
+  };
+  // Hops that declined a kind to a later hop (never dialled), in chain order.
+  const kindDeclines: Array<{
+    readonly hop: THop;
+    readonly note: string;
+  }> = [];
+  // Explicit selections that refused a kind (`tool_unsupported`).
+  const toolRefusals: string[] = [];
+  // The hop being dialled a second time with its tools stripped.
+  let comeBackKey: string | null = null;
+  // Error rows reported to the cloud by hop failures.
+  let failureRows = 0;
+
   let lastError: string | null = null;
   let firstTerminalResponse: Response | null = null;
   const hopTrail: THopTrailEntry[] = [];
@@ -3101,6 +3171,7 @@ const walkPlan = async (
     status?: number,
     cooldownReason?: TCooldownReason,
   ): void => {
+    failureRows += 1;
     report(
       {
         model: hop.modelId,
@@ -3193,6 +3264,10 @@ const walkPlan = async (
       );
     }
     if (won) {
+      const stripped = strippedByHop.get(hopKeyOf(winner));
+      if (stripped !== undefined && stripped.length > 0) {
+        headers.set(STRIPPED_TOOLS_HEADER, stripped.join(","));
+      }
       if (conversation !== null) {
         conversationAffinity.set(
           affinitySlot.hop(conversation),
@@ -3249,7 +3324,7 @@ const walkPlan = async (
     hop: THop,
     finalHop: boolean,
     opts: { readonly forceContextAttempt: boolean },
-  ): Promise<THopServed | THopContinue> => {
+  ): Promise<THopServed | THopContinue | THopKindDecline> => {
     const plan = await planSubscriptionAccounts(hop, {
       connectedByProvider,
       accountHashByProvider,
@@ -3313,6 +3388,9 @@ const walkPlan = async (
             },
           ),
         );
+        // A kind decline is decided before any account is dialled: no sibling
+        // account or fleet peer would answer it differently.
+        if (served === HOP_KIND_DECLINE) return HOP_KIND_DECLINE;
         if (served !== HOP_CONTINUE) {
           if (
             accountSlot !== null &&
@@ -3418,7 +3496,7 @@ const walkPlan = async (
       /** False while the account loop owns the fleet fallback. */
       readonly fleetFallback?: boolean;
     },
-  ): Promise<THopServed | THopContinue> => {
+  ): Promise<THopServed | THopContinue | THopKindDecline> => {
     const { forceContextAttempt, retryAttempt } = opts;
     // ── Local auth gate (every subscription provider) ─────────────────
     // Install ≠ signed-in. status().status === "connected" is the same signal the cloud
@@ -3531,12 +3609,69 @@ const walkPlan = async (
     // Resolve the outer transport and concrete variant together: a global
     // handrolled preference must not leak into a bridge-only provider's native
     // dispatch after its outer selector has fallen back to the provider default.
-    const { methods, executionSelection } = resolveHopExecution({
-      provider: hop.provider,
-      executionPreference: requestedExecutionSelection,
-      executionOverrides: executionSelectionOverrides,
-      originator: { isClaudeCode: claudeCodeOriginator },
-    });
+    const { methods, executionSelection, selectionOrigin, toolVerdicts } =
+      resolveHopExecution({
+        provider: hop.provider,
+        executionPreference: requestedExecutionSelection,
+        executionOverrides: executionSelectionOverrides,
+        originator: { isClaudeCode: claudeCodeOriginator },
+        kinds: declaredToolKinds,
+      });
+    // ── Shared tool decision ───────────────────────────────────────────
+    // After the auth, quota and cooling gates and before anything is sent:
+    // can this route run every declared kind? Capability never errors: a
+    // default route declines to a later hop that maps the kind, else strips
+    // it and serves; only an explicit selection refuses.
+    let hopArgs = args;
+    // The hosted kinds this hop serves: what the route runs of what the request
+    // declares. The native runtime enables its vendor switches from it.
+    const servedKinds: ReadonlyArray<Exclude<TToolHitKind, "unknown">> =
+      toolVerdicts === undefined
+        ? []
+        : mergeToolCapabilities(Object.values(toolVerdicts)).served.filter(
+            (kind): kind is Exclude<TToolHitKind, "unknown"> =>
+              kind !== "unknown",
+          );
+    if (
+      toolVerdicts !== undefined &&
+      declaredToolKinds.length > 0 &&
+      methods.length > 0
+    ) {
+      const decision = decideHopTools({
+        capability: mergeToolCapabilities(Object.values(toolVerdicts)),
+        origin: selectionOrigin ?? "default",
+        laterHopMaps: (kind) =>
+          queue.slice(queueIndex).some((later) => hopMapsKind(later.hop, kind)),
+        comeBack: comeBackKey === hopKeyOf(hop),
+        strippable: strippableKinds,
+      });
+      if (decision.action === "decline") {
+        const note = `${hop.modelId} declined ${decision.kinds.join(",")}: a later hop maps it`;
+        if (!kindDeclines.some((entry) => entry.hop === hop)) {
+          kindDeclines.push({ hop, note });
+        }
+        return HOP_KIND_DECLINE;
+      }
+      if (decision.action === "refuse") {
+        const reason = `${TOOL_UNSUPPORTED_CODE}: ${hop.modelId} cannot run ${decision.kinds.join(",")}`;
+        lastError = reason;
+        toolRefusals.push(reason);
+        hopTrail.push({ modelId: hop.modelId, provider: hop.provider, reason });
+        return HOP_CONTINUE;
+      }
+      if (decision.strip.length > 0) {
+        const stripped = stripToolKinds(toolWire, args.rawBody, decision.strip);
+        if (stripped.stripped.length > 0) {
+          strippedByHop.set(hopKeyOf(hop), stripped.stripped);
+          hopArgs = {
+            ...args,
+            rawBody: stripped.body,
+            rawBytes: new TextEncoder().encode(JSON.stringify(stripped.body))
+              .buffer as ArrayBuffer,
+          };
+        }
+      }
+    }
     const wire = UPSTREAM_WIRE[hop.provider];
     const hasHandrolledFallback =
       methods.includes("handrolled") && wire !== undefined;
@@ -3555,22 +3690,24 @@ const walkPlan = async (
         provider: hop.provider,
         providerModelId: hop.providerModelId,
         surface: args.surface,
-        rawBody: args.rawBody,
+        rawBody: hopArgs.rawBody,
         canonical: applyModelSettings(
-          // A Fusion ceiling lowered this hop's body: re-read its output limit.
-          args.rawBody === baseArgs.rawBody
+          // A Fusion ceiling or a stripped kind changed this hop's body:
+          // re-read it.
+          hopArgs.rawBody === baseArgs.rawBody
             ? canonical
-            : canonicalFromInbound(args.surface, args.rawBody),
+            : canonicalFromInbound(args.surface, hopArgs.rawBody),
           hop.modelSettings,
         ),
         wantsStream:
-          (args.rawBody as { stream?: unknown } | null)?.stream === true,
+          (hopArgs.rawBody as { stream?: unknown } | null)?.stream === true,
         // TODO(docs/audit/2026-08-30-claude-code-bridge-failures.md §4 B1):
         // route a valid token to its owner daemon before this per-request fleet
         // fallback. Until a durable owner registry exists, validation below gives
         // a precise wrong-owner/epoch decline rather than a misleading map miss.
         continuationToken: args.req.headers.get(TOOL_SESSION_HEADER),
         executionSelection,
+        servedKinds,
         stripSubagentIsolation: hop.stripSubagentIsolation,
         signal: args.req.signal,
         record: (tokens, status, attempt) =>
@@ -3742,7 +3879,7 @@ const walkPlan = async (
       const served = await serveSubscription(
         hop,
         wire,
-        args,
+        hopArgs,
         finalHop,
         sampleQuotaUsage,
         walkSessionKey,
@@ -4139,6 +4276,8 @@ const walkPlan = async (
       const served = await serveSubscriptionAccounts(hop, finalHop, {
         forceContextAttempt,
       });
+      // Declined undialled for a kind a later hop maps: walk on, no failure.
+      if (served === HOP_KIND_DECLINE) continue;
       if (served === HOP_CONTINUE) {
         if (args.req.signal.aborted)
           return errorJson(499, "client aborted request");
@@ -4412,7 +4551,7 @@ const walkPlan = async (
           // A bypass failure re-marks the hop with THIS walk's session key (setter ==
           // mine), so it can never be reconsidered here — at-most-once, no loop. A
           // success clears the stale cooldown sign (`commitSubscriptionServe`).
-          return served === HOP_CONTINUE
+          return served === HOP_CONTINUE || served === HOP_KIND_DECLINE
             ? null
             : { ...served, accountIndex: index };
         },
@@ -4428,8 +4567,68 @@ const walkPlan = async (
       }
     }
   }
+  // ── Come-back for a kind decline ───────────────────────────────────────
+  // A hop declined a kind because a later hop maps it, but a hop that MAPS a
+  // kind does not always SERVE (signed out, cooling, over quota). The walk
+  // ended unserved, so go back to the first hop that declined and serve it with
+  // the kind stripped: a request that works today never ends in an error. This
+  // runs after the recovery loop (it never pre-empts a hop recovery can still
+  // serve) and before the held final answer commits (it still runs when a final
+  // 4xx is held). It is the ONE second dial of that hop; the decline happened
+  // before anything was sent, so nothing is sent twice. A capture-owned
+  // terminal result returned out of the loop above, so it never reaches here.
+  const firstDecline = kindDeclines[0];
+  if (firstDecline !== undefined && !args.req.signal.aborted) {
+    const rowsBefore = failureRows;
+    args = argsForHop(firstDecline.hop);
+    comeBackKey = hopKeyOf(firstDecline.hop);
+    let served: THopServed | THopContinue | THopKindDecline;
+    try {
+      served = await serveSubscriptionAccounts(firstDecline.hop, true, {
+        forceContextAttempt: false,
+      });
+    } finally {
+      comeBackKey = null;
+    }
+    if (
+      served !== HOP_CONTINUE &&
+      served !== HOP_KIND_DECLINE &&
+      (served.response.ok || heldFinal === null)
+    ) {
+      if (heldFinal !== null) {
+        void heldFinal.served.response.body?.cancel().catch(() => {});
+        heldFinal = null;
+      }
+      return commitSubscriptionServe(firstDecline.hop, served);
+    }
+    // The come-back also failed: the deferred notes join the trail, and the
+    // walk reports exactly one error row for it (the dial's own when it wrote
+    // one, else the decline note).
+    for (const entry of kindDeclines) {
+      hopTrail.push({
+        modelId: entry.hop.modelId,
+        provider: entry.hop.provider,
+        reason: entry.note,
+      });
+    }
+    if (failureRows === rowsBefore) {
+      reportHopFailure(firstDecline.hop, firstDecline.note);
+    }
+  }
   if (heldFinal !== null) {
     return commitSubscriptionServe(heldFinal.hop, heldFinal.served);
+  }
+  // An explicit selection refused a kind and nothing else failed or served:
+  // surface the refusal itself, not a generic all-hops-failed.
+  if (toolRefusals.length > 0 && failureRows === 0) {
+    return withHopTrailHeaders(
+      errorJson(
+        400,
+        toolRefusals.join("; "),
+        "invalid_request_error",
+        TOOL_UNSUPPORTED_CODE,
+      ),
+    );
   }
   // Every hop in the plan failed pre-stream. Surface the trail so the client
   // (and Overview once rows land in Neon) can see WHY earlier hops walked.

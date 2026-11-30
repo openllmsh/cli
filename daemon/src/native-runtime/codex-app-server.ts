@@ -27,9 +27,14 @@ import { existsSync } from "node:fs";
 import type {
   TChatCompletionChunk,
   TServerSearchCall,
+  TToolKind,
   TUsage,
 } from "@openllmsh/sdk/protocol";
-import { codexServiceTier } from "@openllmsh/sdk/protocol";
+import {
+  ALWAYS_SERVED_KINDS,
+  codexServiceTier,
+  suppressServedKindClientTools,
+} from "@openllmsh/sdk/protocol";
 import type { TAttemptUsage } from "@openllmsh/sdk/wire/lib/attempt-outcome";
 import type { TSupervisedChild } from "../child-supervisor";
 import { superviseSpawn } from "../child-supervisor";
@@ -44,7 +49,6 @@ import {
   codexThreadSearchConfig,
 } from "./codex-adapter";
 import { CodexModelContextCatalog } from "./codex-model-context";
-import { suppressHostedSearchClientTool } from "./codex-web-search";
 import type { TNativeRunResult } from "./types";
 import { cleanNativeSpawnEnv, PRE_COMMIT_TIMEOUT_MS } from "./types";
 import { codexAttemptUsage } from "./usage-presence";
@@ -279,9 +283,13 @@ class CodexAppServerClient {
   ): Promise<string> {
     const prepared = await this.prepareThreadParams(params);
     const config = prepared.config as Record<string, unknown> | undefined;
+    // A loaded resume ignores config, so everything that must hold for the
+    // thread's life is in the key: the context budget and the hosted-search
+    // bit (it follows the request's declaration, so it can flip).
     const contextKey = JSON.stringify([
       config?.model_context_window ?? null,
       config?.model_catalog_json ?? null,
+      config?.web_search ?? null,
     ]);
     const previous =
       resumeThreadId !== null
@@ -289,8 +297,11 @@ class CodexAppServerClient {
         : undefined;
     const changed = previous !== undefined && previous !== contextKey;
     if (changed && resumeThreadId !== null && this.sinks.has(resumeThreadId)) {
+      // Caught by the caller as a decline to the full-request transport, which
+      // replays the whole conversation. Never a fresh thread with only the delta
+      // turn (below).
       throw new Error(
-        "cannot change context budget during an active Codex turn",
+        "cannot change context budget or hosted search during an active Codex turn",
       );
     }
     // A resume/fork failure must decline to the full-request transport. A
@@ -834,6 +845,11 @@ export type TCodexNativeParams = {
    * field. Omitted when unknown so Codex keeps its catalog/built-in window.
    */
   readonly modelContextWindow?: number | null;
+  /**
+   * The hosted kinds this turn serves (the walker's shared tool decision).
+   * Hosted search is live only when `web_search` is in it; omitted = off.
+   */
+  readonly servedKinds?: ReadonlyArray<TToolKind>;
   readonly signal: AbortSignal;
   /** Override the pre-commit deadline (default 60s). Tests use a small value to
    *  exercise the timeout→interrupt path without a real 60s wait. */
@@ -876,6 +892,7 @@ export const effortOf = (raw: string | null): string | null => {
  */
 export const codexThreadConfig = (
   modelContextWindow?: number | null,
+  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
 ): Record<string, unknown> => {
   if (
     modelContextWindow === undefined ||
@@ -883,22 +900,27 @@ export const codexThreadConfig = (
     !Number.isInteger(modelContextWindow) ||
     modelContextWindow <= 0
   ) {
-    return codexThreadSearchConfig();
+    return codexThreadSearchConfig(served);
   }
   // Match Codex's default auto-compact floor (90% of the resolved window).
   const autoCompact = Math.floor((modelContextWindow * 9) / 10);
   return {
-    ...codexThreadSearchConfig(),
+    ...codexThreadSearchConfig(served),
     model_context_window: modelContextWindow,
     model_auto_compact_token_limit: autoCompact,
   };
 };
 
+/**
+ * `served`: the hosted kinds this turn serves (the walker's shared tool
+ * decision). Hosted search is live only when `web_search` is in it.
+ */
 export const codexBaseStartParams = (
   providerModelId: string,
   systemText: string | null,
   serviceTier?: unknown,
   modelContextWindow?: number | null,
+  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
 ): Record<string, unknown> => ({
   model: providerModelId,
   ...(serviceTier !== undefined
@@ -907,7 +929,7 @@ export const codexBaseStartParams = (
   approvalPolicy: "never",
   sandbox: "read-only",
   personality: "none",
-  config: codexThreadConfig(modelContextWindow),
+  config: codexThreadConfig(modelContextWindow, served),
   ...(systemText !== null ? { developerInstructions: systemText } : {}),
 });
 
@@ -929,8 +951,9 @@ export type TCodexDynamicToolSpec = {
  */
 export const codexDynamicToolsFrom = (
   tools: ReadonlyArray<TClientTool>,
+  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
 ): ReadonlyArray<TCodexDynamicToolSpec> =>
-  suppressHostedSearchClientTool(tools).map((t) => ({
+  suppressServedKindClientTools(tools, served).map((t) => ({
     type: "function" as const,
     name: t.name,
     description: t.description ?? t.name,
@@ -954,12 +977,14 @@ export const codexToolStartParams = (
   dynamicTools: ReadonlyArray<TCodexDynamicToolSpec>,
   serviceTier?: unknown,
   modelContextWindow?: number | null,
+  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
 ): Record<string, unknown> => ({
   ...codexBaseStartParams(
     providerModelId,
     systemText,
     serviceTier,
     modelContextWindow,
+    served,
   ),
   features: { code_mode: false, code_mode_only: false },
   experimentalRawEvents: true,
@@ -1014,6 +1039,7 @@ export const runCodexNative = async (
       params.systemText,
       params.serviceTier,
       params.modelContextWindow,
+      params.servedKinds,
     );
     threadId = await client.openThread(startParams, params.resumeThreadId);
   } catch (error) {

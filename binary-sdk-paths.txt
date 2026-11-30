@@ -96,6 +96,8 @@ packages/sdk/protocol/subscription-provider.ts
 packages/sdk/protocol/team-grant.ts
 packages/sdk/protocol/team-shareable.ts
 packages/sdk/protocol/tool-access.ts
+packages/sdk/protocol/tool-capability.ts
+packages/sdk/protocol/tool-decision.ts
 packages/sdk/protocol/tool-kinds.ts
 packages/sdk/protocol/transcription-encoding.ts
 packages/sdk/protocol/url-locality.ts
@@ -209,6 +211,7 @@ packages/sdk/wire/lib/tool-kinds/collector.ts
 packages/sdk/wire/lib/tool-kinds/decode.ts
 packages/sdk/wire/lib/tool-kinds/index.ts
 packages/sdk/wire/lib/tool-kinds/responses.ts
+packages/sdk/wire/lib/tool-kinds/strip.ts
 packages/sdk/wire/lib/tool-kinds/types.ts
 packages/sdk/wire/lib/tool-name-map.ts
 packages/sdk/wire/lib/tool-schema.ts
@@ -228,7 +231,9 @@ packages/sdk/wire/providers/chatgpt/search-item.ts
 packages/sdk/wire/providers/chatgpt/streaming.ts
 packages/sdk/wire/providers/chatgpt/web-search.ts
 packages/sdk/wire/providers/grok/adapter.ts
+packages/sdk/wire/providers/grok/kinds.ts
 packages/sdk/wire/providers/grok/web-search.ts
+packages/sdk/wire/providers/hosted-tool-descriptors.ts
 packages/sdk/wire/providers/kimi/adapter.ts
 packages/sdk/wire/providers/kimi/web-search.ts
 packages/sdk/wire/providers/upstream-deny.ts

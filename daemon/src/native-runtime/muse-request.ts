@@ -13,8 +13,14 @@
  * MIME types, empty prompts, and `response_format`.
  */
 
-import type { TChatCompletionRequest } from "@openllmsh/sdk/protocol";
-import { suppressMuseHostedSearchClientTool } from "./muse-web-search";
+import type {
+  TChatCompletionRequest,
+  TToolKind,
+} from "@openllmsh/sdk/protocol";
+import {
+  ALWAYS_SERVED_KINDS,
+  suppressServedKindClientTools,
+} from "@openllmsh/sdk/protocol";
 
 /** Official MSP turn input part (`TurnInputPart` in `@muse-code/sdk`). */
 export type TMuseInputPart =
@@ -200,6 +206,7 @@ export const museInputParts = (
  */
 export const museRequestOf = (
   canonical: TChatCompletionRequest,
+  served: ReadonlyArray<TToolKind> = ALWAYS_SERVED_KINDS,
 ): TMuseRequest => {
   if (
     canonical.response_format !== undefined &&
@@ -282,8 +289,10 @@ export const museRequestOf = (
     systemText,
     promptText,
     parts,
-    // Host-native Muse web_search owns search on this hop — suppress a
-    // caller function of the same name so it cannot race as MCP tool_calls.
-    tools: suppressMuseHostedSearchClientTool(callerTools.tools),
+    // When hosted search is SERVED, Muse's host-native web_search owns search
+    // on this hop — suppress a caller function of the same name so it cannot
+    // race as MCP tool_calls. When it is not served, the caller's own function
+    // stays theirs (one owner per turn, decided by the served-kind verdict).
+    tools: suppressServedKindClientTools(callerTools.tools, served),
   };
 };

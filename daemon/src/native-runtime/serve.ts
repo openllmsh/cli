@@ -22,9 +22,9 @@ import type {
   TChatCompletionRequest,
   TCooldownReason,
   TExecutionSelection,
+  TToolKind,
 } from "@openllmsh/sdk/protocol";
 import { formatActiveExecutionToken } from "@openllmsh/sdk/protocol";
-import { declaresAnthropicServerSearchTool } from "@openllmsh/sdk/wire/adapters/messages/request";
 import type { TAttemptOutcome } from "@openllmsh/sdk/wire/lib/attempt-outcome";
 import { accumulateChunksToResponse } from "@openllmsh/sdk/wire/lib/streaming/accumulate";
 import { partialUsageFrom } from "@openllmsh/sdk/wire/lib/streaming/upstream-error";
@@ -59,6 +59,10 @@ import {
   logWarn,
   safeDiagnosticMessage,
 } from "../logger";
+import {
+  nativeServedKindsOf,
+  nativeSessionModelKey,
+} from "../variant-adapters";
 import type { TAntigravityNativeParams } from "./antigravity-acp";
 import {
   antigravityConversations,
@@ -554,6 +558,13 @@ export type TNativeServeParams = {
    * without capture.
    */
   readonly executionSelection?: TExecutionSelection | null;
+  /**
+   * The hosted tool kinds this hop serves: the walker's shared per-hop tool
+   * decision, intersected with what the request declares. Omitted (direct
+   * callers only) = derived from the request's own declaration, so a runtime
+   * never serves a kind nobody declared.
+   */
+  readonly servedKinds?: ReadonlyArray<TToolKind>;
   /** Catalog-gated client-output repair, resolved by the walker. */
   readonly stripSubagentIsolation: boolean;
   readonly signal: AbortSignal;
@@ -579,9 +590,11 @@ const textOf = (
   return typeof content === "string" ? content : "";
 };
 
-const hasAnthropicNativeServerTool = (params: TNativeServeParams): boolean =>
-  params.surface === "messages" &&
-  declaresAnthropicServerSearchTool(params.rawBody);
+/** The hosted kinds this hop serves: the walker's verdict, else what the
+ *  request itself declares and the provider's native runtime can run. */
+const servedKindsOf = (params: TNativeServeParams): ReadonlyArray<TToolKind> =>
+  params.servedKinds ??
+  nativeServedKindsOf(params.provider, params.surface, params.rawBody);
 
 /**
  * Bootstrap-projected effective input budget for this hop. Older daemons
@@ -602,22 +615,10 @@ export const tryServeNativeRuntime = async (
   if (!isNativeRuntimeProvider(params.provider)) {
     return { declined: `${params.provider} has no native runtime` };
   }
-  // claude_code ONLY: an Anthropic-native server tool must reach Anthropic
-  // byte-verbatim (the manual transport IS the Anthropic wire there), so the
-  // provider runs it and the client gets authentic server_tool_use blocks.
-  // On a chatgpt hop the manual transport is CROSS-WIRE — declining would
-  // leak an unexecutable `web_search` tool_use to the client; instead the
-  // codex path serves it with HOSTED search (the canonicalised `web_search`
-  // function is suppressed from dynamicTools — one search owner per turn).
-  if (
-    params.provider === "claude_code" &&
-    hasAnthropicNativeServerTool(params)
-  ) {
-    return {
-      declined:
-        "Anthropic native server tools need the byte-verbatim transport",
-    };
-  }
+  // Which hosted tool kinds a route can run is decided once, by the walker's
+  // shared per-hop tool decision (a hop that cannot run a declared kind
+  // declines to a later hop or strips it before this runtime is reached), so
+  // no variant carries a decline of its own here.
   // Requests with client-defined tools use the native runtime's ordinary
   // tool passthrough when supported. Search-shaped function tools are not
   // special-cased or executed by the daemon.
@@ -757,6 +758,7 @@ export const tryServeNativeRuntime = async (
       record: params.record,
       continuationToken: params.continuationToken ?? null,
       continuationIdentity: toolContinuationIdentity(),
+      servedKinds: servedKindsOf(params),
     });
   }
   const req = nativeRequestOf(params.canonical);
@@ -784,8 +786,17 @@ export const tryServeNativeRuntime = async (
   );
   // Correlate to a persisted session and compute the delta turn to feed.
   const store = storeFor(executionIdentity);
-  const { prefixHash, deltaText, hasPrior } = deriveConversation(
+  const servedKinds = servedKindsOf(params);
+  // The stored session is filed under the served set too: a thread keeps the
+  // tool setup it started with, so a turn serving a different set never
+  // resumes it (it starts afresh with the full history), restart included.
+  const sessionModelKey = nativeSessionModelKey(
+    params.provider,
     params.providerModelId,
+    servedKinds,
+  );
+  const { prefixHash, deltaText, hasPrior } = deriveConversation(
+    sessionModelKey,
     req.systemText,
     req.turns,
   );
@@ -878,6 +889,7 @@ export const tryServeNativeRuntime = async (
               params.provider,
               params.providerModelId,
             ),
+            servedKinds,
             signal: params.signal,
             bridgeCapture: captureActive,
           });
@@ -909,12 +921,7 @@ export const tryServeNativeRuntime = async (
       usage: committed.attemptUsage?.() ?? null,
     });
     lease.commit(
-      nextPrefixHash(
-        params.providerModelId,
-        req.systemText,
-        req.turns,
-        textOf(resp),
-      ),
+      nextPrefixHash(sessionModelKey, req.systemText, req.turns, textOf(resp)),
       feed.publishResumeSession ? committed.sessionId() : null,
     );
   };
@@ -1188,6 +1195,7 @@ const serveCapturedToolTurn = async (
           params.provider,
           params.providerModelId,
         ),
+        servedKinds: servedKindsOf(params),
         signal: params.signal,
         ...(captureTool?.codexFetchImpl !== undefined
           ? { fetchImpl: captureTool.codexFetchImpl }
@@ -1819,7 +1827,10 @@ const serveMuseHop = async (
     });
   }
 
-  const req = museRequestOf(params.canonical);
+  // Hosted search, its approval and the suppression of the caller's own
+  // `web_search` all follow the SAME served-kind verdict.
+  const servedKinds = servedKindsOf(params);
+  const req = museRequestOf(params.canonical, servedKinds);
   if (!req.ok) {
     return { declined: req.reason };
   }
@@ -1832,6 +1843,7 @@ const serveMuseHop = async (
       parts: req.parts,
       promptText: req.promptText,
       tools: req.tools,
+      servedKinds,
       signal: params.signal,
     };
     run = captureActive
