@@ -950,6 +950,7 @@ export const tryServeNativeRuntime = async (
       onResponse: settle,
       onError: fail,
       stripSubagentIsolation: params.stripSubagentIsolation,
+      toolKinds: servedKindsOf(params),
     });
   }
 
@@ -1064,6 +1065,7 @@ const serveClaudeSdkFacadeHop = async (
       onResponse: settle,
       onError: fail,
       stripSubagentIsolation: params.stripSubagentIsolation,
+      toolKinds: servedKindsOf(params),
     });
   }
 
@@ -1246,6 +1248,7 @@ const serveCapturedToolTurn = async (
       onResponse: settle,
       onError: fail,
       stripSubagentIsolation: params.stripSubagentIsolation,
+      toolKinds: servedKindsOf(params),
     });
   }
   let canonical: Awaited<ReturnType<typeof accumulateChunksToResponse>>;
@@ -1372,6 +1375,7 @@ const serveCursorHop = async (
       onResponse: settle,
       onError: fail,
       stripSubagentIsolation: params.stripSubagentIsolation,
+      toolKinds: servedKindsOf(params),
     });
   }
   let canonical: Awaited<ReturnType<typeof accumulateChunksToResponse>>;
@@ -1504,6 +1508,7 @@ const deliverAntigravityRun = async (
       onResponse: settle,
       onError: fail,
       stripSubagentIsolation: params.stripSubagentIsolation,
+      toolKinds: servedKindsOf(params),
     });
   }
   let canonical: Awaited<ReturnType<typeof accumulateChunksToResponse>>;
@@ -1883,6 +1888,7 @@ const serveMuseHop = async (
       onResponse: settle,
       onError: fail,
       stripSubagentIsolation: params.stripSubagentIsolation,
+      toolKinds: servedKindsOf(params),
     });
   }
   let canonical: Awaited<ReturnType<typeof accumulateChunksToResponse>>;

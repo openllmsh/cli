@@ -64,6 +64,7 @@ import {
   FLEET_PROVIDER_HEADER,
   isFleetDeclineCause,
   isLocalKeyProviderSlug,
+  kindsWithBrings,
   mergeToolCapabilities,
   OPENLLM_CHAIN_HEADER,
   resolveDefaultModelCaps,
@@ -1630,6 +1631,19 @@ export const serveSubscription = async (
   // switch (a tools-array entry for the handrolled variants); a multi-round
   // adapter (Kimi's argument echo) is driven by the shared round loop.
   const adapter = variantAdapterFor(hop.provider, "handrolled");
+  // The tool kinds this route serves out of what the request declared, plus the
+  // kinds it bundles: a stream predicts its dropped provider tool records
+  // (`x-openllm-dropped-tool-records`) from them.
+  const recordToolKinds =
+    adapter === undefined
+      ? []
+      : kindsWithBrings(
+          adapter.kinds,
+          decodeToolKinds(
+            toolWireOfSurface(args.surface),
+            args.rawBody,
+          ).kinds.filter((kind) => kind in adapter.kinds),
+        );
   if (declaredSearch && adapter !== undefined) {
     const enabled = adapter.enable({ form: "body", body }, ["web_search"]);
     if (enabled.form === "body") body = enabled.body;
@@ -2045,6 +2059,7 @@ export const serveSubscription = async (
       onResponse: (r) => recordTokens(tokensFromResponse(r), streamAttempt()),
       onError: recordStreamFailure,
       stripSubagentIsolation: hop.stripSubagentIsolation,
+      toolKinds: recordToolKinds,
     });
   }
 
