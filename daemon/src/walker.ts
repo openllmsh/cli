@@ -50,7 +50,9 @@ import type {
   TModelSettings,
   TRequestStatus,
   TServerSearchCall,
+  TToolArrival,
   TToolHitKind,
+  TToolScope,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
 import {
@@ -64,8 +66,10 @@ import {
   FLEET_PROVIDER_HEADER,
   isFleetDeclineCause,
   isLocalKeyProviderSlug,
+  isolateThenEnable,
   mergeToolCapabilities,
   OPENLLM_CHAIN_HEADER,
+  PUBLIC_TOOL_SCOPES,
   resolveDefaultModelCaps,
   resolveModelSettings,
   SERVED_BY_DEVICE_HEADER,
@@ -174,6 +178,7 @@ import {
 } from "@openllmsh/sdk/wire/lib/tool-kinds/decode";
 import {
   capabilityKindsOf,
+  forceStoreOff,
   strippableToolKinds,
   stripToolKinds,
 } from "@openllmsh/sdk/wire/lib/tool-kinds/strip";
@@ -284,6 +289,8 @@ import {
 } from "./subscription-accounts";
 import { observeTeamResponseStream } from "./team-leg-body";
 import { isTeamHop, tryDirectTeamLeg } from "./team-leg-client";
+import { currentTeamGrantFieldsOf } from "./team-request-context";
+import { observeToolAccess, toolScopesOf } from "./tool-access-observe";
 import type { TTunnelToPeer } from "./tunnel-client";
 import {
   isPreDispatchTunnelError,
@@ -360,6 +367,12 @@ const ChatGptStreamEventSchema: Schema.Schema<TChatGptStreamEvent> =
 
 export type TWalkArgs = {
   readonly req: Request;
+  /**
+   * The scopes this walk runs under (public, plus account on a verified signed
+   * claim). Set by `runWalker` from the claim, never from a caller: a value a
+   * caller passes in is overwritten. Missing = public.
+   */
+  readonly toolScopes?: ReadonlySet<TToolScope>;
   readonly callerKey?: string;
   /** Fetch for local walker hops; omitted → the global fetch. */
   readonly fetchImpl?: typeof fetch;
@@ -1631,7 +1644,12 @@ export const serveSubscription = async (
   // adapter (Kimi's argument echo) is driven by the shared round loop.
   const adapter = variantAdapterFor(hop.provider, "handrolled");
   if (declaredSearch && adapter !== undefined) {
-    const enabled = adapter.enable({ form: "body", body }, ["web_search"]);
+    const enabled = isolateThenEnable(
+      adapter,
+      { form: "body", body },
+      args.toolScopes ?? PUBLIC_TOOL_SCOPES,
+      ["web_search"],
+    );
     if (enabled.form === "body") body = enabled.body;
     if (adapter.continue !== undefined) {
       return serveMultiRoundHop(
@@ -2772,7 +2790,13 @@ const tryFleetTunnel = async (
   return null;
 };
 
-export const runWalker = async (args: TWalkArgs): Promise<Response> => {
+export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
+  // The serving account's own features follow this scope (`isolate(scopes)`):
+  // account only on a verified claim, never on a header or a caller's field.
+  const args: TWalkArgs = {
+    ...walkArgs,
+    toolScopes: await toolScopesOf(walkArgs.req),
+  };
   const strategy = resolveContextOverflowStrategy(
     args.contextOverflowStrategy ??
       (args.sigParam === null ? bootstrapContextOverflowStrategy() : null),
@@ -2812,6 +2836,21 @@ export const runWalker = async (args: TWalkArgs): Promise<Response> => {
       "the plan contains a subscription provider the daemon has no upstream for",
     );
   }
+
+  // Tool access (issue #1120, observe mode): the arrival is the signed team
+  // grant's, narrowed per hop by `isTeamHop`; never a caller header.
+  const grantedTeam = currentTeamGrantFieldsOf() !== null;
+  const observedArrivals: TToolArrival[] = [];
+  if (grantedTeam || hops.some(isTeamHop)) observedArrivals.push("team");
+  if (!grantedTeam && hops.some((hop) => !isTeamHop(hop))) {
+    observedArrivals.push("owner");
+  }
+  observeToolAccess({
+    scopes: args.toolScopes ?? PUBLIC_TOOL_SCOPES,
+    wire: toolWireOfSurface(args.surface),
+    rawBody: args.rawBody,
+    arrivals: observedArrivals,
+  });
 
   // First: walk the plan as-is. LAST-RESORT compaction (below) only runs if that
   // whole walk fails on SIZE — every hop oversized — so a healthy request never
@@ -3672,6 +3711,22 @@ const walkPlan = async (
         }
       }
     }
+    // `store: true` is normalised to false on every hop this daemon serves
+    // itself (a subscription, local-server or local-key route never keeps a
+    // stored response, whatever the key holds): rewritten, never refused. An
+    // API-key hop is forwarded to the cloud, which normalises it against the
+    // key's own permission.
+    if (toolDecoding.wantsStore) {
+      const normalised = forceStoreOff(hopArgs.rawBody);
+      if (normalised.rewritten) {
+        hopArgs = {
+          ...hopArgs,
+          rawBody: normalised.body,
+          rawBytes: new TextEncoder().encode(JSON.stringify(normalised.body))
+            .buffer as ArrayBuffer,
+        };
+      }
+    }
     const wire = UPSTREAM_WIRE[hop.provider];
     const hasHandrolledFallback =
       methods.includes("handrolled") && wire !== undefined;
@@ -3708,6 +3763,7 @@ const walkPlan = async (
         continuationToken: args.req.headers.get(TOOL_SESSION_HEADER),
         executionSelection,
         servedKinds,
+        scopes: args.toolScopes ?? PUBLIC_TOOL_SCOPES,
         stripSubagentIsolation: hop.stripSubagentIsolation,
         signal: args.req.signal,
         record: (tokens, status, attempt) =>

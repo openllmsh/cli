@@ -9,6 +9,7 @@
 
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { spawnCwd } from "../delegation/util";
+import { claudeSdkIsolationOptions } from "./bridge-adapters";
 
 /** The `tool()`-built entries `createSdkMcpServer` accepts. */
 type TSdkMcpTools = Parameters<typeof createSdkMcpServer>[0]["tools"];
@@ -56,8 +57,8 @@ export const buildClaudeToolSdkOptionsBase = (
   pathToClaudeCodeExecutable: params.bin,
   env: params.env,
   cwd: spawnCwd(params.env),
-  settingSources: [],
-  tools: [],
+  // `settingSources: []` and `tools: []`: the adapter's isolation data.
+  ...claudeSdkIsolationOptions(),
   mcpServers: {
     [CLAUDE_TOOL_SDK_MCP_SERVER_NAME]: createSdkMcpServer({
       name: CLAUDE_TOOL_SDK_MCP_SERVER_NAME,

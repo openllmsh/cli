@@ -7,9 +7,15 @@ import type {
   TApprovalChoice,
   TProviderToolRecord,
   TToolKind,
+  TToolScope,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
-import { isolationFragmentOf, mapAdapterConfig } from "@openllmsh/sdk/protocol";
+import {
+  isolateThenEnable,
+  isolationFragmentOf,
+  mapAdapterConfig,
+  PUBLIC_TOOL_SCOPES,
+} from "@openllmsh/sdk/protocol";
 import type { TMuseToolNameMap } from "./muse-mcp-server";
 import type {
   TMuseApprovalRequest,
@@ -97,9 +103,12 @@ export const museMspAdapter: TVariantAdapter = {
  */
 export const museWebSearchModeOf = (
   served: ReadonlyArray<TToolKind> = ["web_search"],
+  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
 ): "hosted" | undefined => {
-  const enabled = museMspAdapter.enable(
+  const enabled = isolateThenEnable(
+    museMspAdapter,
     { form: "runtime", config: {} },
+    scopes,
     served,
   );
   return enabled.form === "runtime" && enabled.config.webSearchMode === "hosted"

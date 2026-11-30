@@ -14,6 +14,7 @@
 import type {
   TChatCompletionRequest,
   TToolKind,
+  TToolScope,
 } from "@openllmsh/sdk/protocol";
 import { TOOL_SESSION_HEADER } from "@openllmsh/sdk/protocol";
 import type { TAttemptOutcome } from "@openllmsh/sdk/wire/lib/attempt-outcome";
@@ -122,6 +123,8 @@ export type TClaudeToolServeParams = {
   /** The hosted kinds this turn serves (the walker's shared tool decision);
    *  omitted = none. */
   readonly servedKinds?: ReadonlyArray<TToolKind>;
+  /** The scopes the turn runs under (omitted = public). */
+  readonly scopes?: ReadonlySet<TToolScope>;
   /** SDK query iterator factory (default = the real SDK). */
   readonly makeIterator?: TIteratorFactory;
 };
@@ -213,6 +216,7 @@ export const tryServeNativeToolTurn = async (
             ...(params.servedKinds !== undefined
               ? { servedKinds: params.servedKinds }
               : {}),
+            ...(params.scopes !== undefined ? { scopes: params.scopes } : {}),
             userText: seedFromHistory(params.canonical),
           });
 

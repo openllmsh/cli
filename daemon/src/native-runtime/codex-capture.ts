@@ -1592,6 +1592,7 @@ export const runCodexCapturedTextTurn = async (
         params.serviceTier,
         params.modelContextWindow,
         params.servedKinds,
+        params.scopes,
       ),
     );
     // Capture path always starts a FRESH isolated thread — do not resume the

@@ -11,11 +11,12 @@ import type {
   TToolCapability,
   TToolHitKind,
   TToolKind,
+  TToolScope,
   TVariantAdapter,
   TVariantAdapterId,
   TVariantToolKinds,
 } from "@openllmsh/sdk/protocol";
-import { toolCapabilityOf } from "@openllmsh/sdk/protocol";
+import { PUBLIC_TOOL_SCOPES, toolCapabilityOf } from "@openllmsh/sdk/protocol";
 import {
   decodeToolKinds,
   toolWireOfSurface,
@@ -121,11 +122,22 @@ export const nativeSessionModelKey = (
   provider: string,
   providerModelId: string,
   served: ReadonlyArray<TToolKind>,
-): string =>
-  registeredVariantsFor(provider).some(
-    (variant) =>
-      variant !== "handrolled" &&
-      Object.keys(toolKindsFor(provider, variant)).length > 0,
-  )
+  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
+): string => {
+  const nativeVariants = registeredVariantsFor(provider).filter(
+    (variant) => variant !== "handrolled",
+  );
+  const servesKinds = nativeVariants.some(
+    (variant) => Object.keys(toolKindsFor(provider, variant)).length > 0,
+  );
+  // The isolation switches join the key like the served set: a thread keeps the
+  // account features it started with, so an account-scope thread is never
+  // resumed by a public or team request (and the reverse), restart included.
+  const isolates = nativeVariants.some(
+    (variant) => variantAdapterFor(provider, variant)?.followsScope === true,
+  );
+  const base = servesKinds
     ? `${providerModelId}|served:${[...served].sort().join(",")}`
     : providerModelId;
+  return isolates && scopes.has("account") ? `${base}|scope:account` : base;
+};

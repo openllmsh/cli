@@ -6,9 +6,15 @@
 import type {
   TProviderToolRecord,
   TToolKind,
+  TToolScope,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
-import { isolationFragmentOf, mapAdapterConfig } from "@openllmsh/sdk/protocol";
+import {
+  isolateThenEnable,
+  isolationFragmentOf,
+  mapAdapterConfig,
+  PUBLIC_TOOL_SCOPES,
+} from "@openllmsh/sdk/protocol";
 import {
   CODEX_DISABLED_WEB_SEARCH_CONFIG,
   CODEX_HOSTED_WEB_SEARCH_CONFIG,
@@ -60,13 +66,35 @@ export const codexAppServerAdapter: TVariantAdapter = {
     },
   },
   recordKinds: ["web_search"],
+  followsScope: true,
   isolation: [
     {
       key: "features.apps",
       off: false,
       why: "Codex's `apps` feature is on by default, so a bare turn reaches the serving account's connectors (`codex_apps`) without approval; it must be off unless the request's scopes include `account`.",
       evidence:
-        "live check 2026-11-30: a bare thread called codex_apps -> chatgpt_space.list_pages and returned private page titles, and `features.apps: false` removed it (issue #1120 §7)",
+        "live check 2026-11-30: a bare thread called codex_apps -> chatgpt_space.list_pages and returned private page titles, and `features.apps: false` removed it (issue #1120 section 7), `codex features list` on 0.172.0 shows apps stable, default true, source ref/codex-rust-v0.144.1/codex-rs/features/src/lib.rs line 1061",
+    },
+    {
+      key: "features.plugins",
+      off: false,
+      why: "Plugins are installed from the serving account's plugin catalog and bundle skills, apps and MCP servers; the plugin manager reads this flag, so a bare turn would reach them. Off unless the scopes include `account`.",
+      evidence:
+        "live check 2026-11-30: `codex features list` on 0.172.0 shows plugins stable, default true, source ref/codex-rust-v0.144.1/codex-rs/core/src/config/mod.rs lines 1499-1505, plugins_config_input reads Feature::Plugins",
+    },
+    {
+      key: "features.remote_plugin",
+      off: false,
+      why: "Remote plugins are the account's plugins fetched from the vendor backend, the second input of the plugin manager beside `plugins`. Off unless the scopes include `account`.",
+      evidence:
+        "live check 2026-11-30: `codex features list` on 0.172.0 shows remote_plugin stable, default true, source ref/codex-rust-v0.144.1/codex-rs/core/src/config/mod.rs lines 1503-1504, plugins_config_input reads Feature::RemotePlugin",
+    },
+    {
+      key: "features.memories",
+      off: false,
+      why: "Memories bring the account's remembered conversations into a new one and write new ones from it. Default off today; pinned off explicitly so a changed default or a stray config can never expose one account's memories to a public or team request.",
+      evidence:
+        "live check 2026-11-30: `codex features list` on 0.172.0 shows memories stable, default false, source ref/codex-rust-v0.144.1/codex-rs/core/src/tasks/mod.rs lines 630 and 739, Feature::MemoryTool gates memory read and write",
     },
   ],
   isolate: (scopes) =>
@@ -89,9 +117,14 @@ export const codexAppServerAdapter: TVariantAdapter = {
  */
 export const codexThreadSearchConfig = (
   served: ReadonlyArray<TToolKind> = [],
+  scopes: ReadonlySet<TToolScope> = PUBLIC_TOOL_SCOPES,
 ): Record<string, unknown> => {
-  const enabled = codexAppServerAdapter.enable(
+  // `isolate(scopes)` first (account features off unless `account`), then the
+  // served kinds' `enable`.
+  const enabled = isolateThenEnable(
+    codexAppServerAdapter,
     { form: "runtime", config: { ...CODEX_DISABLED_WEB_SEARCH_CONFIG } },
+    scopes,
     served,
   );
   return enabled.form === "runtime" ? { ...enabled.config } : {};
