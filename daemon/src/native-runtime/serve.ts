@@ -1827,7 +1827,10 @@ const serveMuseHop = async (
     });
   }
 
-  const req = museRequestOf(params.canonical);
+  // Hosted search, its approval and the suppression of the caller's own
+  // `web_search` all follow the SAME served-kind verdict.
+  const servedKinds = servedKindsOf(params);
+  const req = museRequestOf(params.canonical, servedKinds);
   if (!req.ok) {
     return { declined: req.reason };
   }
@@ -1840,6 +1843,7 @@ const serveMuseHop = async (
       parts: req.parts,
       promptText: req.promptText,
       tools: req.tools,
+      servedKinds,
       signal: params.signal,
     };
     run = captureActive
