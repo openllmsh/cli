@@ -23,6 +23,7 @@ import type {
   TExecutionSelection,
   TToolCapability,
   TToolHitKind,
+  TToolWire,
 } from "@openllmsh/sdk/protocol";
 import {
   defaultExecutionSelectionFor,
@@ -56,6 +57,9 @@ export type ResolveHopExecutionParams = {
   /** The tool kinds the request declares (the shared decoder's hits). When
    *  given, the result also carries `selectionOrigin` and `toolVerdicts`. */
   readonly kinds?: ReadonlyArray<TToolHitKind>;
+  /** The wire `kinds` were decoded from (a variant may serve a kind from some
+   *  wires only). */
+  readonly wire?: TToolWire;
 };
 
 /** Who chose the route: a configured selection (explicit: it refuses what it
@@ -181,6 +185,7 @@ const verdictsOf = (
   provider: string,
   execution: THopExecution,
   kinds: ReadonlyArray<TToolHitKind>,
+  wire: TToolWire | undefined,
 ): Readonly<Partial<Record<THopTransport, TToolCapability>>> => {
   const verdicts: Partial<Record<THopTransport, TToolCapability>> = {};
   for (const method of execution.methods) {
@@ -191,7 +196,7 @@ const verdictsOf = (
           ? execution.executionSelection.variant
           : null;
     if (variant !== null) {
-      verdicts[method] = toolCapabilityFor(provider, variant, kinds);
+      verdicts[method] = toolCapabilityFor(provider, variant, kinds, wire);
     }
   }
   return verdicts;
@@ -205,6 +210,11 @@ export const resolveHopExecution = (
   return {
     ...execution,
     selectionOrigin: origin,
-    toolVerdicts: verdictsOf(params.provider, execution, params.kinds),
+    toolVerdicts: verdictsOf(
+      params.provider,
+      execution,
+      params.kinds,
+      params.wire,
+    ),
   };
 };

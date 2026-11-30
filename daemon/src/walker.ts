@@ -75,6 +75,7 @@ import {
   resolveModelSettings,
   SERVED_BY_DEVICE_HEADER,
   STRIPPED_TOOLS_HEADER,
+  servesToolKind,
   TOOL_SESSION_HEADER,
   TOOL_UNSUPPORTED_CODE,
   TUNNELED_REQUEST_HEADER,
@@ -1659,7 +1660,13 @@ export const serveSubscription = async (
       ? []
       : kindsWithBrings(
           adapter.kinds,
-          requestDecoding.kinds.filter((kind) => kind in adapter.kinds),
+          requestDecoding.kinds.filter((kind) =>
+            servesToolKind(
+              adapter.kinds,
+              kind,
+              toolWireOfSurface(args.surface),
+            ),
+          ),
         );
   if (declaredSearch && adapter !== undefined) {
     const enabled = isolateThenEnable(
@@ -3194,6 +3201,7 @@ const walkPlan = async (
       executionOverrides: executionSelectionOverrides,
       originator: { isClaudeCode: claudeCodeOriginator },
       kinds: [kind],
+      wire: toolWire,
     });
     return Object.values(toolVerdicts ?? {}).some((verdict) =>
       verdict.served.includes(kind),
@@ -3679,6 +3687,7 @@ const walkPlan = async (
         executionOverrides: executionSelectionOverrides,
         originator: { isClaudeCode: claudeCodeOriginator },
         kinds: declaredToolKinds,
+        wire: toolWire,
       });
     // ── Shared tool decision ───────────────────────────────────────────
     // After the auth, quota and cooling gates and before anything is sent:

@@ -12,6 +12,7 @@ import type {
   TToolHitKind,
   TToolKind,
   TToolScope,
+  TToolWire,
   TVariantAdapter,
   TVariantAdapterId,
   TVariantToolKinds,
@@ -77,10 +78,12 @@ export const toolCapabilityFor = (
   provider: string,
   variant: TExecutionVariant,
   kinds: ReadonlyArray<TToolHitKind>,
+  wire?: TToolWire,
 ): TToolCapability =>
   toolCapabilityOf(
     variantAdapterFor(provider, variant) ?? { kinds: {} },
     kinds,
+    wire,
   );
 
 /**
