@@ -26,6 +26,7 @@ import {
   isProviderToolDenied,
 } from "@openllmsh/sdk/protocol";
 import { cliBin, cliEnv } from "../cli-paths";
+import { cliVersion } from "../delegation/spawn";
 import type { CodexAppServerClient } from "../native-runtime/codex-app-server";
 import { clientFor } from "../native-runtime/codex-app-server";
 
@@ -102,55 +103,65 @@ const isLimitError = (error: unknown): boolean =>
 
 export type TCodexToolHostDeps = {
   readonly clientFor: (account: TProviderToolAccount) => CodexAppServerClient;
+  readonly cliVersion: (
+    account: TProviderToolAccount,
+  ) => Promise<string | null>;
 };
 
 const defaultDeps: TCodexToolHostDeps = {
   clientFor: (account) =>
     clientFor(cliBin("chatgpt"), cliEnv("chatgpt", account.index)),
+  cliVersion: (account) =>
+    cliVersion(cliBin("chatgpt"), cliEnv("chatgpt", account.index)),
 };
 
 export const createCodexToolHost = (
-  deps: TCodexToolHostDeps = defaultDeps,
-): TProviderToolHost => ({
-  provider: "codex",
-  list: async (
-    account: TProviderToolAccount,
-    opts: TProviderToolCallOptions,
-  ): Promise<ReadonlyArray<TProviderToolDescriptor>> => {
-    const status = await deps
-      .clientFor(account)
-      .listMcpServerStatus({ timeoutMs: opts.timeoutMs, signal: opts.signal });
-    return connectorToolsFromStatus(status).filter(
-      (tool) => !isProviderToolDenied("codex", tool.name),
-    );
-  },
-  call: async (
-    account: TProviderToolAccount,
-    tool: string,
-    args: Record<string, unknown>,
-    opts: TProviderToolCallOptions,
-  ): Promise<TProviderToolCallResult> => {
-    try {
-      const result = await deps.clientFor(account).callMcpServerTool(
-        {
-          server: CODEX_CONNECTORS_SERVER,
-          tool: bareProviderToolName(tool),
-          arguments: args,
-        },
-        { timeoutMs: opts.timeoutMs, signal: opts.signal },
+  overrides: Partial<TCodexToolHostDeps> = {},
+): TProviderToolHost => {
+  const deps: TCodexToolHostDeps = { ...defaultDeps, ...overrides };
+  return {
+    provider: "codex",
+    cliVersion: (account) => deps.cliVersion(account),
+    list: async (
+      account: TProviderToolAccount,
+      opts: TProviderToolCallOptions,
+    ): Promise<ReadonlyArray<TProviderToolDescriptor>> => {
+      const status = await deps.clientFor(account).listMcpServerStatus({
+        timeoutMs: opts.timeoutMs,
+        signal: opts.signal,
+      });
+      return connectorToolsFromStatus(status).filter(
+        (tool) => !isProviderToolDenied("codex", tool.name),
       );
-      return callResultOf(result);
-    } catch (error) {
-      if (isLimitError(error)) throw error;
-      return {
-        content: [
+    },
+    call: async (
+      account: TProviderToolAccount,
+      tool: string,
+      args: Record<string, unknown>,
+      opts: TProviderToolCallOptions,
+    ): Promise<TProviderToolCallResult> => {
+      try {
+        const result = await deps.clientFor(account).callMcpServerTool(
           {
-            type: "text",
-            text: error instanceof Error ? error.message : "The tool failed.",
+            server: CODEX_CONNECTORS_SERVER,
+            tool: bareProviderToolName(tool),
+            arguments: args,
           },
-        ],
-        isError: true,
-      };
-    }
-  },
-});
+          { timeoutMs: opts.timeoutMs, signal: opts.signal },
+        );
+        return callResultOf(result);
+      } catch (error) {
+        if (isLimitError(error)) throw error;
+        return {
+          content: [
+            {
+              type: "text",
+              text: error instanceof Error ? error.message : "The tool failed.",
+            },
+          ],
+          isError: true,
+        };
+      }
+    },
+  };
+};

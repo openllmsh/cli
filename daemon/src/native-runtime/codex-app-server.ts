@@ -38,6 +38,7 @@ import {
   suppressServedKindClientTools,
 } from "@openllmsh/sdk/protocol";
 import type { TAttemptUsage } from "@openllmsh/sdk/wire/lib/attempt-outcome";
+import { awaitSharedWork } from "../await-signal";
 import type { TSupervisedChild } from "../child-supervisor";
 import { superviseSpawn } from "../child-supervisor";
 import { spawnCwd } from "../delegation/util";
@@ -502,10 +503,12 @@ class CodexAppServerClient {
   private async toolThreadId(options: TCodexRequestOptions): Promise<string> {
     await this.ensureStarted();
     if (this.toolThread === null) {
+      // Shared by every caller: its own default deadline, never one caller's
+      // signal (that caller leaving must not fail the thread for the rest).
       const opened = this.request(
         "thread/start",
         { ephemeral: true, approvalPolicy: "never", sandbox: "read-only" },
-        options,
+        {},
       ).then((result) => {
         const id = (result as { thread?: { id?: unknown } }).thread?.id;
         if (typeof id !== "string" || id.length === 0) {
@@ -518,7 +521,7 @@ class CodexAppServerClient {
         if (this.toolThread === opened) this.toolThread = null;
       });
     }
-    return this.toolThread;
+    return awaitSharedWork(this.toolThread, options, "codex tool thread start");
   }
 
   /** `mcpServerStatus/list`: every MCP server this account has, with its

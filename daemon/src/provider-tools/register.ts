@@ -1,3 +1,4 @@
+import { sweepStaleArtifactDirs } from "./artifact-adapter";
 import { createClaudeToolHost } from "./claude-host";
 import { stopClaudeMcpServeSessions } from "./claude-mcp-serve";
 import { createCodexToolHost } from "./codex-host";
@@ -9,6 +10,7 @@ import {
 
 /** Register the tool hosts this daemon runs (called once at boot). */
 export const registerProviderToolHosts = (): void => {
+  sweepStaleArtifactDirs();
   registerProviderToolHost(createClaudeToolHost());
   registerProviderToolHost(createCodexToolHost());
 };

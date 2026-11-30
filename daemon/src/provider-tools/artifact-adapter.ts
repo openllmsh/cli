@@ -10,11 +10,34 @@
  * other argument the caller sent passes through untouched.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { daemonTempDir } from "../sandbox/working-set/base";
 
-/** Argument names that would carry a caller-chosen path. */
+/**
+ * The ONLY argument names `Artifact` takes from a caller. Everything else is
+ * refused (a 400 before anything runs): the tool's own schema also takes local
+ * paths, directories and file maps, which would read THIS machine.
+ */
+const ARTIFACT_ARGUMENTS: ReadonlySet<string> = new Set([
+  "content",
+  "filename",
+  "title",
+  "description",
+  "icon",
+  "label",
+  "url",
+  "pin",
+]);
+
+/** Key names that would carry a caller-chosen path, wherever they nest. */
 const PATH_KEYS: ReadonlySet<string> = new Set([
   "file_path",
   "filePath",
@@ -22,6 +45,8 @@ const PATH_KEYS: ReadonlySet<string> = new Set([
   "paths",
   "file",
   "files",
+  "root",
+  "out_dir",
   "cwd",
   "directory",
   "dir",
@@ -32,17 +57,57 @@ export type TArtifactRefusal = {
   readonly message: string;
 };
 
-/** Refuse any caller-supplied path (a 400 before anything runs). */
-export const artifactPathRefusal = (
+const refuse = (message: string): TArtifactRefusal => ({
+  status: 400,
+  message,
+});
+
+/** A path-like key anywhere inside `value` (objects and arrays), or null. */
+const nestedPathKey = (value: unknown, depth = 0): string | null => {
+  if (depth > 8 || typeof value !== "object" || value === null) return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = nestedPathKey(item, depth + 1);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  for (const [key, inner] of Object.entries(value)) {
+    if (PATH_KEYS.has(key)) return key;
+    const found = nestedPathKey(inner, depth + 1);
+    if (found !== null) return found;
+  }
+  return null;
+};
+
+/**
+ * Refuse an `Artifact` call the adapter cannot make safe: an unknown or
+ * path-like argument (nested too), or a `content` that is not a string. Only
+ * the `Artifact` tool is adapted; every other tool is untouched (null).
+ */
+export const artifactRefusal = (
+  tool: string,
   args: Record<string, unknown>,
 ): TArtifactRefusal | null => {
-  const key = Object.keys(args).find((k) => PATH_KEYS.has(k));
-  return key === undefined
-    ? null
-    : {
-        status: 400,
-        message: `A path is never taken from the caller ("${key}"). Send the page as "content".`,
-      };
+  if (tool !== "Artifact") return null;
+  for (const key of Object.keys(args)) {
+    if (PATH_KEYS.has(key)) {
+      return refuse(
+        `A path is never taken from the caller ("${key}"). Send the page as "content".`,
+      );
+    }
+    if (!ARTIFACT_ARGUMENTS.has(key)) {
+      return refuse(`"${key}" is not an argument of the Artifact tool here.`);
+    }
+  }
+  const nested = nestedPathKey(args);
+  if (nested !== null) {
+    return refuse(`A path is never taken from the caller ("${nested}").`);
+  }
+  if (typeof args.content !== "string") {
+    return refuse('Send the page as "content", a string.');
+  }
+  return null;
 };
 
 /** A bare file name: a base name with a safe charset, else the default. */
@@ -62,6 +127,33 @@ const artifactRoot = (): string => {
   return root;
 };
 
+const STALE_ARTIFACT_DIR_MS = 60 * 60_000;
+
+/**
+ * Remove `publish-*` directories a crashed daemon left behind (called at
+ * daemon start and before each publish). Only directories older than an hour,
+ * so a call still running is never touched.
+ */
+export const sweepStaleArtifactDirs = (now: number = Date.now()): void => {
+  let root: string;
+  try {
+    root = artifactRoot();
+    for (const name of readdirSync(root)) {
+      if (!name.startsWith("publish-")) continue;
+      const dir = join(root, name);
+      try {
+        if (now - statSync(dir).mtimeMs > STALE_ARTIFACT_DIR_MS) {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      } catch {
+        // gone already
+      }
+    }
+  } catch {
+    // no temp dir yet: nothing to sweep
+  }
+};
+
 /**
  * Run `run` with the call's arguments adapted: when `content` is present it
  * is written to a fresh 0700 `mkdtemp` directory and passed as `file_path`
@@ -74,6 +166,7 @@ export const withArtifactFile = async <T>(
 ): Promise<T> => {
   const { content, filename, ...rest } = args;
   if (typeof content !== "string") return run(rest);
+  sweepStaleArtifactDirs();
   const dir = mkdtempSync(join(artifactRoot(), "publish-"));
   try {
     const file = join(dir, safeFileName(filename));

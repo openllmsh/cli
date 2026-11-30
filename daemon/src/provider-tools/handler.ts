@@ -86,7 +86,10 @@ const encoder = new TextEncoder();
 const sseEvent = (event: "result" | "error", data: unknown): Uint8Array =>
   encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
-/** The device-local account for `hash` (absent: the current one), or null. */
+/**
+ * The device-local SIGNED-IN account for `hash` (absent: the current one), or
+ * null when this device has none such.
+ */
 export const resolveProviderAccount = (
   provider: TProviderToolProvider,
   hash: string | undefined,
@@ -95,7 +98,10 @@ export const resolveProviderAccount = (
   if (hash === undefined) {
     const index = roster.pinned_index ?? DEFAULT_ACCOUNT_INDEX;
     const row = roster.accounts.find((a) => a.index === index);
-    return { index, hash: row?.account_hash ?? null };
+    // The roster always lists account 0; only one with a recorded identity
+    // (`account_hash`) is signed in here. Otherwise the call goes elsewhere.
+    const rowHash = row?.account_hash ?? null;
+    return rowHash === null ? null : { index, hash: rowHash };
   }
   const row = roster.accounts.find((a) => a.account_hash === hash);
   return row === undefined ? null : { index: row.index, hash };
@@ -201,7 +207,9 @@ const handleList = async (
         timeoutMs: deps.ceilingMs,
       });
       tools = listed.filter((t) => !isProviderToolDenied(provider, t.name));
-      listingCache.set(key, { at: Date.now(), tools });
+      // An empty listing is a miss (the switch not taking, a transient
+      // failure), never remembered for the TTL.
+      if (tools.length > 0) listingCache.set(key, { at: Date.now(), tools });
     }
     return new Response(JSON.stringify({ provider, status: "ok", tools }), {
       status: 200,
@@ -285,12 +293,20 @@ const handleCall = async (
     );
   }
   const timeout = AbortSignal.timeout(deps.ceilingMs);
-  const signal = AbortSignal.any([req.signal, timeout]);
+  // Ours to abort: the host call is stopped BEFORE its capacity slot is freed,
+  // so a cancelled stream never leaves a running tool behind a free slot.
+  const hostAbort = new AbortController();
+  const signal = AbortSignal.any([req.signal, timeout, hostAbort.signal]);
   let timer: ReturnType<typeof setInterval> | null = null;
   const stop = (): void => {
     if (timer !== null) clearInterval(timer);
     timer = null;
+    hostAbort.abort();
     release();
+  };
+  const timeoutEvent: TProviderToolCallErrorEvent = {
+    code: "provider_tool_timeout",
+    message: "The provider tool did not finish in time.",
   };
   const body = new ReadableStream<Uint8Array>({
     start: (controller) => {
@@ -321,10 +337,7 @@ const handleCall = async (
         )
         .catch((error: unknown) => {
           const event: TProviderToolCallErrorEvent = timeout.aborted
-            ? {
-                code: "provider_tool_timeout",
-                message: "The provider tool did not finish in time.",
-              }
+            ? timeoutEvent
             : {
                 code: "provider_tool_unavailable",
                 message: "The provider tool failed.",
@@ -341,7 +354,13 @@ const handleCall = async (
           }
           finish(sseEvent("error", event));
         });
-      signal.addEventListener("abort", () => finish(null), { once: true });
+      // Exactly one result or error: a timeout answers with its error event,
+      // only the client going away ends the stream silently.
+      signal.addEventListener(
+        "abort",
+        () => finish(timeout.aborted ? sseEvent("error", timeoutEvent) : null),
+        { once: true },
+      );
     },
     cancel: () => stop(),
   });

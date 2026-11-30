@@ -24,6 +24,7 @@
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { awaitSharedWork } from "../await-signal";
 import type { TSupervisedChild } from "../child-supervisor";
 import { superviseSpawn } from "../child-supervisor";
 import { cliBin, cliEnv } from "../cli-paths";
@@ -73,6 +74,9 @@ type TPending = {
   readonly reject: (error: Error) => void;
 };
 
+/** The session's own deadline for `initialize` + `tools/list`. */
+export const CLAUDE_MCP_SERVE_HANDSHAKE_MS = 60_000;
+
 export type TMcpRequestOptions = {
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
@@ -99,6 +103,8 @@ export class ClaudeMcpServeSession {
   private inflight = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private tools: ReadonlyArray<Record<string, unknown>> = [];
+  /** Aborts the session-owned handshake when the child is stopped. */
+  private sessionAbort = new AbortController();
 
   constructor(
     private readonly index: number,
@@ -133,6 +139,8 @@ export class ClaudeMcpServeSession {
     const child = this.child;
     this.child = null;
     this.ready = null;
+    this.sessionAbort.abort();
+    this.sessionAbort = new AbortController();
     this.failPending(new Error("claude mcp serve stopped"));
     if (child !== null) await child.terminate().catch(() => {});
   }
@@ -257,8 +265,14 @@ export class ClaudeMcpServeSession {
   }
 
   /** Spawn and handshake once per child. */
-  private ensure(options: TMcpRequestOptions): Promise<void> {
+  private ensure(): Promise<void> {
     if (this.ready !== null) return this.ready;
+    // The handshake belongs to the SESSION, not to whichever caller started
+    // it: its own deadline, aborted only when the child is stopped.
+    const handshake: TMcpRequestOptions = {
+      timeoutMs: CLAUDE_MCP_SERVE_HANDSHAKE_MS,
+      signal: this.sessionAbort.signal,
+    };
     const child = this.spawn(this.binPath, this.index);
     this.child = child;
     void this.pump(
@@ -273,10 +287,10 @@ export class ClaudeMcpServeSession {
           capabilities: {},
           clientInfo: { name: "openllmd", version: "1" },
         },
-        options,
+        handshake,
       );
       this.send({ jsonrpc: "2.0", method: "notifications/initialized" });
-      const listed = (await this.rpc("tools/list", {}, options)) as {
+      const listed = (await this.rpc("tools/list", {}, handshake)) as {
         tools?: unknown;
       };
       this.tools = Array.isArray(listed.tools)
@@ -309,7 +323,9 @@ export class ClaudeMcpServeSession {
     if (this.idleTimer !== null) clearTimeout(this.idleTimer);
     this.idleTimer = null;
     try {
-      await this.ensure(options);
+      // Each caller waits for the shared handshake under ITS OWN signal and
+      // deadline; one caller giving up never stops the child for the others.
+      await awaitSharedWork(this.ensure(), options, "claude mcp serve start");
       return await body();
     } finally {
       this.inflight -= 1;
