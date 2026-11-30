@@ -374,16 +374,23 @@ chain is never half-attempted then bailed.
 > once, not in two places.
 
 **Tool boundary.** The walker does not execute model-emitted function tools or
-create hidden follow-up turns. Search-shaped function calls follow ordinary tool
-behavior and are returned to the client. Exact Anthropic native server-tool
-descriptors remain available only on the byte-verbatim Anthropic passthrough
-path. Codex native hops run with PROVIDER-HOSTED web search enabled always-on
-via `thread/start.config` (`codex-web-search.ts` — Codex owns execution and
-continuation; a client function tool literally named `web_search` is dropped
-from `dynamicTools` so the turn has exactly one search owner). Hosted-search
-lifecycle items are not yet re-emitted onto client wires; the grounded answer
-streams normally. The Claude native runtime still strips tools on the text path
-and claims no search support.
+create hidden follow-up turns. A caller's function named `web_search` is theirs
+and follows ordinary tool behaviour. The request's tool kinds are decoded ONCE
+from the raw body (`@openllmsh/sdk/wire/lib/tool-kinds`, handed down in
+`TWalkArgs.toolDecoding`) and the shared decision (`decideHopTools`) serves,
+declines to a later hop, or strips each kind per hop. Hosted search is enabled
+only when the request DECLARES the typed server tool (`web_search_*`, Chat
+`web_search_options`, Responses `web_search`): the variant adapter's `enable`
+turns the vendor switch on (Codex `thread/start.config`, Muse overlay, the
+Responses `tools` entry on handrolled hops, Kimi's argument-echo rounds) and
+`isolate(scopes)` keeps the serving account's own features off unless the
+verified claim grants `account`. `servedKinds` and `scopes` are required
+parameters of every native-runtime function; nothing defaults them. Completed
+search and code runs are re-emitted as canonical provider tool records and
+re-encoded on the client wire (a wire that cannot carry one reports it in
+`x-openllm-dropped-tool-records`). Exact Anthropic native server-tool
+descriptors remain available on the byte-verbatim Anthropic passthrough path.
+The Claude native runtime still strips tools on the text path.
 
 **Cost is computed cloud-side.** For inference records, the daemon reports
 metadata only — token counts plus model/provider, outcome, latency, endpoint,
@@ -847,6 +854,14 @@ silent signaling timeouts. Detail lives in
   treated as same-user. The daemon also advertises
   `team_serve` on mux caps, bootstrap caps, and `control_caps` when the kill
   switch is on.
+- `provider-tools/` — the daemon half of `/v1/provider-tools/{list,call}`
+  (CLI-only tools: Claude's Artifact, Codex connectors). `handler.ts` serves a
+  tunnel OPEN or the loopback route (`loopback.ts`: JSON content type, allowed
+  Origin, caller key, claim, then local or one forward to the cloud); hosts
+  (`claude-host.ts`, `codex-host.ts`) wrap one long-lived child per account
+  whose handshake is owned by the session, never by a caller's signal; the
+  Artifact adapter writes `content` to a private temp file and refuses any
+  other or path-like argument.
 - `permission-claim.ts` — `accountScopeOf(req)` answers "may this request use
   this device's own provider accounts?" from ONE source: a cloud-signed
   permission claim addressed to this device (bootstrap `permission_claim_key`
@@ -857,7 +872,14 @@ silent signaling timeouts. Detail lives in
   stream OPEN's `permission_claim` field (captured by `tunnel-server.ts`) for
   daemon and browser consumers; never on a team leg. No valid claim means
   public only. It never reads `x-openllm-tunneled` or any caller-set header.
-  Nothing enforces the scope yet.
+  The claim's consumer is checked against the RELAY-STAMPED channel role
+  (`withChannelConsumer`, set by `mux-host.ts` / `rtc-host.ts`), not the OPEN's
+  own `consumer`; a team channel scope with no grant is public only. A loopback
+  tool call re-fetches the caller's claim from the cloud with the caller's own
+  key when the cached one is older than `LOOPBACK_CLAIM_FRESH_MS` (2 min), so a
+  deleted or narrowed key lags by minutes. Scope is enforced at these points:
+  `provider-tools/handler.ts` (`tool_not_allowed` without an account claim),
+  `isolate(scopes)` in every native adapter, and the walker's hop decision.
 - `device-access-verify.ts` verifies device grants signed by the account
   **device-control key** (phrase-derived in the browser, never from the DEK —
   so the cloud cannot sign) with node:crypto: ts window + nonce map + optional
