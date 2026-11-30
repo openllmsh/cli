@@ -4,13 +4,23 @@
  * `muse-web-search.ts`.
  */
 import type {
+  TApprovalChoice,
   TProviderToolRecord,
   TToolKind,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
 import { isolationFragmentOf, mapAdapterConfig } from "@openllmsh/sdk/protocol";
-import type { TMuseSearchToolCall } from "./muse-web-search";
-import { serverSearchCallFromMuseToolCall } from "./muse-web-search";
+import type { TMuseToolNameMap } from "./muse-mcp-server";
+import type {
+  TMuseApprovalRequest,
+  TMuseSearchToolCall,
+} from "./muse-web-search";
+import {
+  decideMuseNativeApproval,
+  denyMuseNativeApproval,
+  isHostNativeWebSearchApproval,
+  serverSearchCallFromMuseToolCall,
+} from "./muse-web-search";
 
 /** A folded Muse `toolCall` item as a search record (non-search tools, incomplete
  *  items and query-less payloads report nothing). */
@@ -25,6 +35,35 @@ const museSearchRecordsOf = (
     itemId: item.itemId,
   });
   return call === null ? [] : [call];
+};
+
+/** What `approve` reads: Muse's approval request, plus this turn's registered
+ *  caller tools so approval of the caller's OWN tools stays independent of the
+ *  served kinds. */
+export type TMuseApprovalInput = {
+  readonly request: TMuseApprovalRequest;
+  readonly nameMap?: TMuseToolNameMap;
+};
+
+/**
+ * Muse's approval, as the vendor's own choice. The hosted `web_search` is
+ * approved once only when `web_search` is served; a caller tool Muse asks about
+ * is approved once through the registered name map, whatever is served;
+ * everything else is denied.
+ */
+const museApprove = (
+  input: unknown,
+  served: ReadonlyArray<TToolKind>,
+): TApprovalChoice | null => {
+  if (input === null || typeof input !== "object") return null;
+  const { request, nameMap } = input as TMuseApprovalInput;
+  if (
+    !served.includes("web_search") &&
+    isHostNativeWebSearchApproval(request)
+  ) {
+    return denyMuseNativeApproval(request);
+  }
+  return decideMuseNativeApproval(request, nameMap);
 };
 
 export const museMspAdapter: TVariantAdapter = {
@@ -48,6 +87,7 @@ export const museMspAdapter: TVariantAdapter = {
         }))
       : req,
   records: museSearchRecordsOf,
+  approve: museApprove,
 };
 
 /**
@@ -65,4 +105,14 @@ export const museWebSearchModeOf = (
   return enabled.form === "runtime" && enabled.config.webSearchMode === "hosted"
     ? "hosted"
     : undefined;
+};
+
+/** The vendor's choice for one Muse approval request (see `museApprove`). */
+export const museApprovalChoiceOf = (
+  input: TMuseApprovalInput,
+  served: ReadonlyArray<TToolKind> = ["web_search"],
+): TApprovalChoice => {
+  const choice = museApprove(input, served);
+  if (choice === null) throw new Error("Muse approval produced no choice");
+  return choice;
 };

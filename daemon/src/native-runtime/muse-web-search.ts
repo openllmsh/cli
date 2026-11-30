@@ -232,6 +232,21 @@ export const isRegisteredCallerToolApproval = (
   return true;
 };
 
+/** Deny/abort once, preferring an explicit once-scoped choice. */
+export const denyMuseNativeApproval = (
+  request: TMuseApprovalRequest,
+): { readonly choiceId: string } => {
+  const deny =
+    pickChoice(request.availableChoices, ["denied", "abort"], "once") ??
+    pickChoice(request.availableChoices, ["denied", "abort"]);
+  if (deny === undefined) {
+    throw new Error(
+      "Muse offered no deny/abort choice; native tool was not approved",
+    );
+  }
+  return { choiceId: deny.choiceId };
+};
+
 /**
  * Narrow host-native approval decision.
  * - `web_search` → approve once only (`decision=approved`, `scope=once`)
@@ -266,15 +281,7 @@ export const decideMuseNativeApproval = (
       "Muse offered no approve-once choice for a registered caller tool",
     );
   }
-  const deny =
-    pickChoice(request.availableChoices, ["denied", "abort"], "once") ??
-    pickChoice(request.availableChoices, ["denied", "abort"]);
-  if (deny === undefined) {
-    throw new Error(
-      "Muse offered no deny/abort choice; native tool was not approved",
-    );
-  }
-  return { choiceId: deny.choiceId };
+  return denyMuseNativeApproval(request);
 };
 
 /** Public citation/result urls: http(s) only, no credentials, no opaque schemes. */
