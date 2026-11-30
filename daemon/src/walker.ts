@@ -75,7 +75,6 @@ import {
   TUNNELED_REQUEST_HEADER,
   TUNNELED_REQUEST_VALUE,
 } from "@openllmsh/sdk/protocol";
-import { declaresAnthropicServerSearchTool } from "@openllmsh/sdk/wire/adapters/messages/request";
 import type { TCompactionSurface } from "@openllmsh/sdk/wire/features/compaction/compact-request";
 import { compactRequestToFit } from "@openllmsh/sdk/wire/features/compaction/compact-request";
 import {
@@ -1610,9 +1609,16 @@ export const serveSubscription = async (
   //     per search — served by `serveKimiBuiltinSearch` below (a protocol
   //     echo, not gateway agency: nothing is extracted, executed, or
   //     synthesized on this box).
+  // What declares search is the shared decoder's `web_search` kind: only the
+  // typed server tool on any client wire (Anthropic `web_search_*`, Chat
+  // `web_search_options`), never a caller's own function of that name. A
+  // Responses body carries its typed tool to the upstream verbatim, so there
+  // is nothing to translate for it.
   const declaredSearch =
-    args.surface === "messages" &&
-    declaresAnthropicServerSearchTool(args.rawBody);
+    args.surface !== "responses" &&
+    decodeToolKinds(toolWireOf(args.surface), args.rawBody).kinds.includes(
+      "web_search",
+    );
   // The variant adapter translates the served kind into this vendor's own
   // switch (a tools-array entry for the handrolled variants); a multi-round
   // adapter (Kimi's argument echo) is driven by the shared round loop.
