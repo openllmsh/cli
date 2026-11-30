@@ -228,6 +228,7 @@ packages/sdk/wire/providers/chatgpt/search-item.ts
 packages/sdk/wire/providers/chatgpt/streaming.ts
 packages/sdk/wire/providers/chatgpt/web-search.ts
 packages/sdk/wire/providers/grok/adapter.ts
+packages/sdk/wire/providers/grok/kinds.ts
 packages/sdk/wire/providers/grok/web-search.ts
 packages/sdk/wire/providers/hosted-tool-descriptors.ts
 packages/sdk/wire/providers/kimi/adapter.ts
