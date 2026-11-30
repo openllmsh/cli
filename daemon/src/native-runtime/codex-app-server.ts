@@ -921,7 +921,8 @@ export const effortOf = (raw: string | null): string | null => {
  * unique fields (effort/tools/features) on top.
  *
  * Hosted web search rides `config` here so BOTH callers get it: search is
- * provider-owned on Codex native hops (always-on), and Codex resolves the
+ * provider-owned on Codex native hops when the request declares it (else
+ * explicitly disabled), and Codex resolves the
  * requested `live` mode against its own permission profile.
  */
 /**

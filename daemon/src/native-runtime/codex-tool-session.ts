@@ -197,7 +197,7 @@ export const startCodexToolTurn = async (
         "codex bridge-capture tool turns require runCodexCapturedToolTurn (not the held item/tool/call loop)",
     };
   }
-  // Hosted search (thread config, always-on) and a client-executed
+  // Hosted search (thread config, when served) and a client-executed
   // `web_search` function are mutually exclusive on one turn — dropped by
   // `codexDynamicToolsFrom` so the client copy can't shadow the
   // provider-owned tool. An empty remainder still starts the turn: the model
