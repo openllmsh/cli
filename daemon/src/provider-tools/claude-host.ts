@@ -117,12 +117,22 @@ export const createClaudeToolHost = (
       }
       // Only `Artifact` is adapted (content -> a private file); every other
       // tool's arguments go through as the caller sent them.
+      const abandoned: Promise<void>[] = [];
+      const callOpts = {
+        ...opts,
+        onAbandoned: (finished: Promise<void>): void => {
+          abandoned.push(finished);
+          opts.holdSlot?.(finished);
+        },
+      };
       const raw =
         tool === "Artifact"
-          ? await withArtifactFile(args, (adapted) =>
-              session.callTool(tool, adapted, opts),
+          ? await withArtifactFile(
+              args,
+              (adapted) => session.callTool(tool, adapted, callOpts),
+              abandoned,
             )
-          : await session.callTool(tool, args, opts);
+          : await session.callTool(tool, args, callOpts);
       return callResultOf(raw);
     },
   };

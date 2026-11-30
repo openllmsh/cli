@@ -103,6 +103,23 @@ export const createCliMcpServer = ({
   });
 };
 
+/**
+ * Provider tools (claude__*, codex__*) belong to the `openllm` group: attached
+ * only when that group is requested (`--only openllm-memory` lists none) and
+ * the key holds `provider_account.use`.
+ */
+export const wantsProviderTools = ({
+  requested,
+  tier,
+  permissions,
+}: {
+  requested: readonly TMcpGroup[];
+  tier: Parameters<typeof mcpGroupsForTier>[1];
+  permissions: readonly TPermission[] | undefined;
+}): boolean =>
+  permissions?.includes("provider_account.use") === true &&
+  mcpGroupsForTier(requested, tier).includes("openllm");
+
 /** Tests and older imports still call `createMcpServer` from this module. */
 export const createMcpServer = createCliMcpServer;
 
@@ -222,7 +239,7 @@ export const runMcpServer = async (
     // CLI-only provider tools (claude__*, codex__*): only for a key that holds
     // `provider_account.use`. The gateway still decides every call. Listed on
     // connect, re-listed every 10 minutes; a change sends `list_changed`.
-    if (permissions?.includes("provider_account.use") === true) {
+    if (wantsProviderTools({ requested, tier, permissions })) {
       const providerTools = createProviderToolsUpstreams({
         base: async () => (await resolveGateway()).base,
         apiKey: config.apiKey,

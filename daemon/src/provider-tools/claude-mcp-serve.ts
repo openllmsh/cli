@@ -80,6 +80,13 @@ export const CLAUDE_MCP_SERVE_HANDSHAKE_MS = 60_000;
 export type TMcpRequestOptions = {
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
+  /**
+   * A `tools/call` the caller gave up on while the child may still be running
+   * it: `finished` settles once the child answers that request id, or the
+   * child is stopped. Lets a caller hold what the call uses (a capacity slot,
+   * a temp dir) until then.
+   */
+  readonly onAbandoned?: (finished: Promise<void>) => void;
 };
 
 const spawnClaudeMcpServe = (bin: string, index: number): TSupervisedChild => {
@@ -100,6 +107,8 @@ export class ClaudeMcpServeSession {
   private ready: Promise<void> | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, TPending>();
+  /** Calls given up on, by request id: settled on the child's answer or stop. */
+  private readonly abandonedCalls = new Map<number, () => void>();
   private inflight = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private tools: ReadonlyArray<Record<string, unknown>> = [];
@@ -145,7 +154,13 @@ export class ClaudeMcpServeSession {
     if (child !== null) await child.terminate().catch(() => {});
   }
 
+  private settleAbandoned(): void {
+    for (const settle of this.abandonedCalls.values()) settle();
+    this.abandonedCalls.clear();
+  }
+
   private failPending(error: Error): void {
+    this.settleAbandoned();
     for (const [, entry] of this.pending) entry.reject(error);
     this.pending.clear();
   }
@@ -194,6 +209,12 @@ export class ClaudeMcpServeSession {
   private route(message: Record<string, unknown>): void {
     const id = message.id;
     if (typeof id !== "number" || message.method !== undefined) return;
+    const settle = this.abandonedCalls.get(id);
+    if (settle !== undefined) {
+      this.abandonedCalls.delete(id);
+      settle();
+      return;
+    }
     const entry = this.pending.get(id);
     if (entry === undefined) return;
     this.pending.delete(id);
@@ -231,7 +252,19 @@ export class ClaudeMcpServeSession {
         } catch {
           // child gone
         }
+        if (method === "tools/call" && options.onAbandoned !== undefined) {
+          options.onAbandoned(
+            new Promise<void>((settled) => {
+              this.abandonedCalls.set(id, settled);
+            }),
+          );
+        }
         reject(new Error(`claude mcp serve ${method} ${reason}`));
+        // A call that outlived its deadline may be wedged for good: recycle
+        // the child so the next call respawns instead of queueing behind it.
+        if (method === "tools/call" && reason === "timed out") {
+          void this.stop();
+        }
       };
       const onAbort = (): void => fail("aborted");
       const timer = setTimeout(() => fail("timed out"), options.timeoutMs);

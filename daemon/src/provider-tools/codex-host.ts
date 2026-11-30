@@ -95,9 +95,16 @@ const callResultOf = (raw: unknown): TProviderToolCallResult => {
   };
 };
 
-/** A timeout or an abort ends the call; anything else is the tool's error. */
-const isLimitError = (error: unknown): boolean =>
-  error instanceof Error && /timed out|aborted/.test(error.message);
+/**
+ * A timeout or an abort of OUR request ends the call; anything else, even a
+ * vendor message that says "timed out", is the tool's error. Matches only the
+ * shapes `codex-app-server.ts` raises (`codex app-server <method> timed out`
+ * / `aborted`), or a call whose own signal fired.
+ */
+const isLimitError = (error: unknown, signal: AbortSignal): boolean =>
+  signal.aborted ||
+  (error instanceof Error &&
+    /^codex app-server \S+ (timed out|aborted)$/.test(error.message));
 
 export type TCodexToolHostDeps = {
   readonly clientFor: (account: TProviderToolAccount) => CodexAppServerClient;
@@ -155,7 +162,7 @@ export const createCodexToolHost = (
         );
         return callResultOf(result);
       } catch (error) {
-        if (isLimitError(error)) throw error;
+        if (isLimitError(error, opts.signal)) throw error;
         return {
           content: [
             {

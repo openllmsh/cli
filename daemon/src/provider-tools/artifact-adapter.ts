@@ -212,9 +212,13 @@ export const sweepStaleArtifactDirs = (now: number = Date.now()): void => {
  * (`filename`, a bare name, only names the file). The directory is removed in
  * `finally`, however the call ends.
  */
+const ARTIFACT_DIR_GRACE_MS = 60_000;
+
 export const withArtifactFile = async <T>(
   args: Record<string, unknown>,
   run: (adapted: Record<string, unknown>) => Promise<T>,
+  /** Work `run` gave up on that may still read the file (see `onAbandoned`). */
+  abandoned: readonly Promise<void>[] = [],
 ): Promise<T> => {
   const { content, filename, ...rest } = args;
   if (typeof content !== "string") return run(rest);
@@ -225,6 +229,17 @@ export const withArtifactFile = async <T>(
     writeFileSync(file, content, { mode: 0o600 });
     return await run({ action: "publish", ...rest, file_path: file });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    const remove = (): void => rmSync(dir, { recursive: true, force: true });
+    if (abandoned.length === 0) remove();
+    else {
+      // The child may still be publishing: keep the file until it answers,
+      // for a bounded grace.
+      const grace = setTimeout(remove, ARTIFACT_DIR_GRACE_MS);
+      grace.unref?.();
+      void Promise.all(abandoned).then(() => {
+        clearTimeout(grace);
+        remove();
+      });
+    }
   }
 };

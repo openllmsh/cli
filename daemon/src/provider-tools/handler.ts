@@ -119,7 +119,7 @@ export const resolveProviderAccount = (
 };
 
 /** Read the body up to `max` bytes; null when larger. */
-const boundedText = async (
+export const boundedText = async (
   req: Request,
   max: number,
 ): Promise<string | null> => {

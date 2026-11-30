@@ -43,7 +43,11 @@ import {
   rememberLoopbackClaim,
 } from "../loopback-claim-cache";
 import { accountScopeOf, loopbackClaimRevision } from "../permission-claim";
-import { handleProviderToolsRequest, resolveProviderAccount } from "./handler";
+import {
+  boundedText,
+  handleProviderToolsRequest,
+  resolveProviderAccount,
+} from "./handler";
 import { providerToolHost } from "./host-registry";
 
 /** The cloud path the same two surfaces are served at. */
@@ -175,12 +179,8 @@ export const handleLoopbackProviderTools = async (
   const caller = resolveLoopbackCallerKey(req.headers.get("authorization"));
   if (!caller.ok) return jsonError(req, 401, "auth_error", caller.message);
 
-  const declared = Number(req.headers.get("content-length") ?? "0");
-  const text = await req.text();
-  if (
-    (Number.isFinite(declared) && declared > PROVIDER_TOOL_CALL_MAX_BYTES) ||
-    text.length > PROVIDER_TOOL_CALL_MAX_BYTES
-  ) {
+  const text = await boundedText(req, PROVIDER_TOOL_CALL_MAX_BYTES);
+  if (text === null) {
     return jsonError(req, 413, "request_too_large", "Larger than 2 MiB.");
   }
   let parsed: { provider?: unknown; account?: unknown } = {};
