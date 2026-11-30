@@ -29,11 +29,11 @@
  * invalid query objects never approve.
  *
  * Completed provider-executed `web_search` toolCalls are REPORTED as
- * canonical `server_search_calls`. They are NEVER re-emitted as caller
+ * canonical `provider_tool_calls`. They are NEVER re-emitted as caller
  * `tool_calls`. Citation urls accept only credential-less http(s).
  */
 
-import type { TServerSearchCall } from "@openllmsh/sdk/protocol";
+import type { TProviderToolRecord } from "@openllmsh/sdk/protocol";
 import { suppressAlwaysServedClientTools } from "@openllmsh/sdk/protocol";
 import type { TMuseToolNameMap } from "./muse-mcp-server";
 
@@ -60,7 +60,7 @@ export type TMuseApprovalRequest = {
   } | null;
 };
 
-/** Folded `toolCall` fields used to build a ServerSearchCall. */
+/** Folded `toolCall` fields used to build a ProviderToolRecord. */
 export type TMuseSearchToolCall = {
   readonly itemId: string;
   readonly callId?: string;
@@ -344,12 +344,12 @@ export const searchResultsFromVisibleOutput = (
 };
 
 /**
- * Map a completed Muse `web_search` toolCall onto a canonical ServerSearchCall.
+ * Map a completed Muse `web_search` toolCall onto a canonical ProviderToolRecord.
  * Returns null for non-search tools, incomplete items, or query-less payloads.
  */
 export const serverSearchCallFromMuseToolCall = (
   item: TMuseSearchToolCall,
-): TServerSearchCall | null => {
+): TProviderToolRecord | null => {
   if (item.tool !== "web_search") return null;
   if (item.status !== undefined && item.status !== "completed") return null;
   const query = webSearchQueryOf(item.args);
@@ -386,7 +386,7 @@ export type TMuseHostedSearchCompletionCheck =
 
 /**
  * Static acceptance shape for a Muse-hop chat.completion that ran hosted
- * web_search: HTTP 200 body with `server_search_calls`, no caller
+ * web_search: HTTP 200 body with `provider_tool_calls`, no caller
  * `tool_calls`, and non-empty assistant content.
  */
 export const museHostedSearchCompletionOf = (
@@ -411,15 +411,15 @@ export const museHostedSearchCompletionOf = (
       reason: "caller tool_calls present; native search must not hand off",
     };
   }
-  const searches = message.server_search_calls;
+  const searches = message.provider_tool_calls;
   if (!Array.isArray(searches) || searches.length === 0) {
-    return { ok: false, reason: "missing server_search_calls" };
+    return { ok: false, reason: "missing provider_tool_calls" };
   }
   const hasQuery = searches.some(
     (row) => asString(asRecord(row)?.query) !== null,
   );
   if (!hasQuery) {
-    return { ok: false, reason: "server_search_calls lack query" };
+    return { ok: false, reason: "provider_tool_calls lack query" };
   }
   const content = message.content;
   if (typeof content !== "string" || content.length === 0) {

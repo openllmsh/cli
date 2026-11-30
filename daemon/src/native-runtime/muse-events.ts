@@ -5,7 +5,7 @@
  * onto `TChatCompletionChunk` without inventing reasoning signatures or
  * treating SDK-internal events as user text. Public surfaces:
  * `agentMessage` text, `reasoning` *summaries*, and completed host-native
- * `web_search` toolCalls (reported as canonical `server_search_calls`).
+ * `web_search` toolCalls (reported as canonical `provider_tool_calls`).
  * Private reasoning is never inspected. Provider-executed search is NEVER
  * re-emitted as caller `tool_calls` — that channel stays reserved for the
  * loopback MCP handoff.
@@ -207,7 +207,7 @@ export const createMuseTurnState = (params: {
       }
       return last;
     }
-    // Host-native web_search → canonical server_search_calls. Filesystem
+    // Host-native web_search → canonical provider_tool_calls. Filesystem
     // `search` and every other toolCall stay silent here (not tool_calls).
     if (item.kind === "toolCall") {
       const [call] = museMspAdapter.records(item);
@@ -218,11 +218,11 @@ export const createMuseTurnState = (params: {
       if (!openerEmitted) {
         openerEmitted = true;
         return baseChunk(
-          { role: "assistant", content: "", server_search_calls: [call] },
+          { role: "assistant", content: "", provider_tool_calls: [call] },
           null,
         );
       }
-      return baseChunk({ server_search_calls: [call] }, null);
+      return baseChunk({ provider_tool_calls: [call] }, null);
     }
     return null;
   };

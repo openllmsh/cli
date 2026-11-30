@@ -99,7 +99,7 @@ const chunkHasOutput = (chunk: TChatCompletionChunk): boolean =>
       nonEmpty(d.reasoning_content) ||
       nonEmptyArr(d.tool_calls) ||
       nonEmptyArr(d.reasoning_items) ||
-      nonEmptyArr(d.server_search_calls)
+      nonEmptyArr(d.provider_tool_calls)
     );
   });
 

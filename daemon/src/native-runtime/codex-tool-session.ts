@@ -26,7 +26,7 @@
  */
 
 import type {
-  TServerSearchCall,
+  TProviderToolRecord,
   TToolKind,
   TToolScope,
 } from "@openllmsh/sdk/protocol";
@@ -59,7 +59,7 @@ type TEvent =
       tool: string;
       args: unknown;
     }
-  | { kind: "search"; call: TServerSearchCall }
+  | { kind: "search"; call: TProviderToolRecord }
   | { kind: "done"; status: string; error: string | null };
 
 type THeld = {
@@ -307,7 +307,7 @@ export const continueCodexToolTurn = async (
 const drive = async (h: THeld): Promise<TToolTurnResult> => {
   let text = "";
   const toolCalls: TToolCallOut[] = [];
-  const serverSearchCalls: TServerSearchCall[] = [];
+  const providerToolCalls: TProviderToolRecord[] = [];
   const deadline = nowMs() + DRIVE_TIMEOUT_MS;
   for (;;) {
     const e = h.queue.shift();
@@ -315,7 +315,7 @@ const drive = async (h: THeld): Promise<TToolTurnResult> => {
       // No pending event: if we've already collected tool calls, return them;
       // otherwise wait for the next event (bounded).
       if (toolCalls.length > 0) {
-        return pauseReturn(h, text, toolCalls, serverSearchCalls);
+        return pauseReturn(h, text, toolCalls, providerToolCalls);
       }
       if (nowMs() > deadline) {
         // Interrupt the still-running turn before detaching, or the vendor keeps
@@ -346,7 +346,7 @@ const drive = async (h: THeld): Promise<TToolTurnResult> => {
       continue;
     }
     if (e.kind === "search") {
-      serverSearchCalls.push(e.call);
+      providerToolCalls.push(e.call);
       continue;
     }
     if (e.kind === "tool") {
@@ -367,13 +367,13 @@ const drive = async (h: THeld): Promise<TToolTurnResult> => {
     h.client.removeSink(h.threadId);
     dropIndex(h);
     if (toolCalls.length > 0) {
-      return pauseReturn(h, text, toolCalls, serverSearchCalls);
+      return pauseReturn(h, text, toolCalls, providerToolCalls);
     }
     return {
       kind: "final",
       text,
       ...(h.usage ? { usage: h.usage } : {}),
-      ...(serverSearchCalls.length > 0 ? { serverSearchCalls } : {}),
+      ...(providerToolCalls.length > 0 ? { providerToolCalls } : {}),
     };
   }
 };
@@ -382,7 +382,7 @@ const pauseReturn = (
   h: THeld,
   text: string,
   toolCalls: ReadonlyArray<TToolCallOut>,
-  serverSearchCalls: ReadonlyArray<TServerSearchCall>,
+  providerToolCalls: ReadonlyArray<TProviderToolRecord>,
 ): TToolTurnResult => {
   h.lastUsed = nowMs();
   return {
@@ -390,6 +390,6 @@ const pauseReturn = (
     text,
     toolCalls,
     ...(h.usage ? { usage: h.usage } : {}),
-    ...(serverSearchCalls.length > 0 ? { serverSearchCalls } : {}),
+    ...(providerToolCalls.length > 0 ? { providerToolCalls } : {}),
   };
 };

@@ -26,7 +26,7 @@
 import { existsSync } from "node:fs";
 import type {
   TChatCompletionChunk,
-  TServerSearchCall,
+  TProviderToolRecord,
   TToolKind,
   TToolScope,
   TUsage,
@@ -103,7 +103,7 @@ type TThreadSink = {
   /** A HOSTED web search completed inside the turn (`item/completed` with
    *  `item.type: "webSearch"`) — the provider ran it; we only report it so
    *  client wires can re-encode the lifecycle (Claude Code counts these). */
-  onWebSearch?: (call: TServerSearchCall) => void;
+  onWebSearch?: (call: TProviderToolRecord) => void;
   /**
    * Non-terminal stream/retry error (`error` notification with
    * `willRetry: true`). `openai/codex` (`rust-v0.156.0`
@@ -1118,7 +1118,7 @@ export const runCodexNative = async (
     // chunk stream so the client-wire encoders re-emit the lifecycle
     // (Anthropic: server_tool_use + web_search_tool_result blocks + usage).
     onWebSearch: (call) => {
-      push(baseChunk({ server_search_calls: [call] }, null));
+      push(baseChunk({ provider_tool_calls: [call] }, null));
     },
     onCompleted: (status, errorMessage) => {
       terminal = { status, error: errorMessage };

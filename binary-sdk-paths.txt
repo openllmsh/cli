@@ -76,6 +76,7 @@ packages/sdk/protocol/provider-models.ts
 packages/sdk/protocol/provider-status.ts
 packages/sdk/protocol/provider-tier.ts
 packages/sdk/protocol/provider-tool-catalog.ts
+packages/sdk/protocol/provider-tool-record.ts
 packages/sdk/protocol/provider-tools.ts
 packages/sdk/protocol/provider-usage.ts
 packages/sdk/protocol/providers.ts
@@ -147,6 +148,7 @@ packages/sdk/vault/vault-migrate-digest.ts
 packages/sdk/vault/wrapped.ts
 packages/sdk/vault/x25519-seal.ts
 packages/sdk/wire/adapters/messages/anthropic-map.ts
+packages/sdk/wire/adapters/messages/provider-tool-blocks.ts
 packages/sdk/wire/adapters/messages/reasoning-from-items.ts
 packages/sdk/wire/adapters/messages/reasoning-signature.ts
 packages/sdk/wire/adapters/messages/request.ts
@@ -154,6 +156,7 @@ packages/sdk/wire/adapters/messages/response.ts
 packages/sdk/wire/adapters/messages/streaming.ts
 packages/sdk/wire/adapters/messages/usage.ts
 packages/sdk/wire/adapters/responses/index.ts
+packages/sdk/wire/adapters/responses/provider-tool-items.ts
 packages/sdk/wire/adapters/responses/request.ts
 packages/sdk/wire/adapters/responses/response.ts
 packages/sdk/wire/adapters/responses/streaming.ts
@@ -222,6 +225,7 @@ packages/sdk/wire/providers/anthropic/beta-headers.ts
 packages/sdk/wire/providers/anthropic/index.ts
 packages/sdk/wire/providers/anthropic/request.ts
 packages/sdk/wire/providers/anthropic/response.ts
+packages/sdk/wire/providers/anthropic/server-tool-records.ts
 packages/sdk/wire/providers/anthropic/streaming.ts
 packages/sdk/wire/providers/anthropic/web-search-domains.ts
 packages/sdk/wire/providers/chatgpt/adapter.ts

@@ -13,6 +13,14 @@ import type {
   TChatCompletionChunk,
   TChatCompletionResponse,
   THeartbeatOptions,
+  TProviderToolRecordKind,
+  TRecordFormat,
+  TToolKind,
+} from "@openllmsh/sdk/protocol";
+import {
+  DROPPED_TOOL_RECORD_HEADER,
+  droppedRecordKinds,
+  predictedDroppedRecordKinds,
 } from "@openllmsh/sdk/protocol";
 import { toAnthropicMessagesResponse } from "@openllmsh/sdk/wire/adapters/messages/response";
 import { chunksToMessagesSseBytes } from "@openllmsh/sdk/wire/adapters/messages/streaming";
@@ -42,6 +50,24 @@ export const heartbeatOptionsFor = (
 /** Matches `clientWireOf`'s return (`TUpstreamWire`). Only `anthropic`/`openai`
  *  occur for a real client wire; the `=== "anthropic"` branch handles both. */
 export type TClientWire = "anthropic" | "chatgpt" | "openai";
+
+/** The record format a client's wire carries (`RECORD_ENCODING`'s columns).
+ *  Mirrors the encoder choice in `sseBytesForClient` / `jsonBodyForClient`. */
+const recordFormatOf = (
+  surface: TClientSurface,
+  clientWire: TClientWire,
+): TRecordFormat =>
+  surface === "responses"
+    ? "responses"
+    : clientWire === "anthropic"
+      ? "anthropic"
+      : "chat";
+
+/** `x-openllm-dropped-tool-records` for the kinds a wire drops, or nothing. */
+const droppedRecordHeaders = (
+  kinds: ReadonlyArray<TProviderToolRecordKind>,
+): Record<string, string> =>
+  kinds.length === 0 ? {} : { [DROPPED_TOOL_RECORD_HEADER]: kinds.join(",") };
 
 /** Encode a canonical chunk stream to the client's wire as SSE bytes. */
 export const sseBytesForClient = (
@@ -98,6 +124,12 @@ export type TDeliverStreamParams = {
   readonly onError: (error: unknown) => void;
   /** Apply the catalog-gated subagent-control repair on the client branch. */
   readonly stripSubagentIsolation?: boolean;
+  /** The tool kinds this turn declared plus the ones its route bundles. A
+   *  stream cannot add a header after its first byte, so the kinds the
+   *  client's wire may drop are PREDICTED from these
+   *  (`x-openllm-dropped-tool-records`); each real drop also leaves an SSE
+   *  comment at the point it happened. */
+  readonly toolKinds?: ReadonlyArray<TToolKind>;
 };
 
 /**
@@ -112,6 +144,7 @@ export const sseResponseForClient = (
   clientWire: TClientWire,
   status?: number,
   stripSubagentIsolation = false,
+  toolKinds: ReadonlyArray<TToolKind> = [],
 ): Response =>
   new Response(
     withFrameAlignedHeartbeat(
@@ -122,7 +155,18 @@ export const sseResponseForClient = (
       ),
       heartbeatOptionsFor(surface),
     ),
-    { status: status ?? 200, headers: SSE_RESPONSE_HEADERS },
+    {
+      status: status ?? 200,
+      headers: {
+        ...SSE_RESPONSE_HEADERS,
+        ...droppedRecordHeaders(
+          predictedDroppedRecordKinds(
+            recordFormatOf(surface, clientWire),
+            toolKinds,
+          ),
+        ),
+      },
+    },
   );
 
 /**
@@ -246,6 +290,7 @@ export const deliverChunkStream = (
     params.clientWire,
     params.status,
     params.stripSubagentIsolation ?? false,
+    params.toolKinds,
   );
 };
 
@@ -269,6 +314,14 @@ export const deliverJsonResponse = (
     ),
     {
       status: status ?? 200,
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...droppedRecordHeaders(
+          droppedRecordKinds(
+            recordFormatOf(surface, clientWire),
+            canonical.choices[0]?.message.provider_tool_calls ?? [],
+          ),
+        ),
+      },
     },
   );
