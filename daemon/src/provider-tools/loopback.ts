@@ -34,6 +34,7 @@ import {
   preflightResponse,
 } from "../cors";
 import { resolveLoopbackCallerKey } from "../credential-gate";
+import { stripHopByHopResponseHeaders } from "../forward";
 import {
   dropLoopbackClaim,
   LOOPBACK_CLAIM_FRESH_MS,
@@ -266,7 +267,8 @@ export const handleLoopbackProviderTools = async (
       text,
       req.signal,
     );
-    return withCors(req, forwarded);
+    // Bun already decoded the body: drop the encoding / length headers.
+    return withCors(req, stripHopByHopResponseHeaders(forwarded));
   } catch {
     return jsonError(
       req,

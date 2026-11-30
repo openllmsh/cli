@@ -127,6 +127,13 @@ export type TCodexRequestOptions = {
   readonly timeoutMs?: number;
   /** Rejects the call when aborted. */
   readonly signal?: AbortSignal;
+  /**
+   * The server cannot cancel a request, so one that is aborted or times out is
+   * still running there. Given this, the request stays tracked after the
+   * caller is released, and `onAbandoned` receives a promise that settles when
+   * the server finally answers (or the child goes away).
+   */
+  readonly onAbandoned?: (finished: Promise<void>) => void;
 };
 
 export type TCodexAppServerClientOptions = {
@@ -444,16 +451,33 @@ class CodexAppServerClient {
     const timeoutMs = options.timeoutMs ?? RPC_TIMEOUT_MS;
     return new Promise<unknown>((resolve, reject) => {
       const signal = options.signal;
+      // Release the caller; with `onAbandoned` the server's eventual answer is
+      // still awaited (it cannot be cancelled), and only reported as finished.
+      const abandon = (error: Error): void => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        reject(error);
+        if (options.onAbandoned === undefined) {
+          this.pending.delete(id);
+          return;
+        }
+        options.onAbandoned(
+          new Promise<void>((finished) => {
+            this.pending.set(id, {
+              resolve: () => finished(),
+              reject: () => finished(),
+            });
+          }),
+        );
+      };
       const onAbort = (): void => {
-        if (this.pending.delete(id)) {
-          clearTimeout(timer);
-          reject(new Error(`codex app-server ${method} aborted`));
+        if (this.pending.has(id)) {
+          abandon(new Error(`codex app-server ${method} aborted`));
         }
       };
       const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", onAbort);
-        if (this.pending.delete(id)) {
-          reject(new Error(`codex app-server ${method} timed out`));
+        if (this.pending.has(id)) {
+          abandon(new Error(`codex app-server ${method} timed out`));
         }
       }, timeoutMs);
       if (signal?.aborted === true) {

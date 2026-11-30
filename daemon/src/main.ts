@@ -562,7 +562,25 @@ export const main = async (): Promise<void> => {
           const { handleLoopbackProviderTools } = await import(
             "./provider-tools/loopback"
           );
-          return handleLoopbackProviderTools(req);
+          // In flight like `/v1/` inference, so a self-update waits for a
+          // running tool call (its SSE body counts until it ends).
+          beginRequest();
+          let res: Response;
+          try {
+            res = await handleLoopbackProviderTools(req);
+          } catch (err) {
+            endRequest();
+            throw err;
+          }
+          if (res.body === null) {
+            endRequest();
+            return res;
+          }
+          return new Response(trackBodyDone(res.body, endRequest), {
+            status: res.status,
+            statusText: res.statusText,
+            headers: res.headers,
+          });
         }
         if (url.pathname.startsWith("/v1/")) {
           // Stamp every inference response as daemon-served — an

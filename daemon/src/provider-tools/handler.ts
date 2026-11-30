@@ -61,6 +61,8 @@ export type TProviderToolsDeps = {
   readonly keepaliveMs: number;
   readonly ceilingMs: number;
   readonly listingTtlMs: number;
+  /** How long an abandoned, uncancellable vendor call keeps its slot. */
+  readonly abandonedGraceMs: number;
 };
 
 const defaultDeps: TProviderToolsDeps = {
@@ -70,6 +72,7 @@ const defaultDeps: TProviderToolsDeps = {
   keepaliveMs: PROVIDER_TOOL_KEEPALIVE_MS,
   ceilingMs: PROVIDER_TOOL_DAEMON_CEILING_MS,
   listingTtlMs: 10 * 60_000,
+  abandonedGraceMs: 60_000,
 };
 
 const errorResponse = (
@@ -101,7 +104,15 @@ export const resolveProviderAccount = (
     // The roster always lists account 0; only one with a recorded identity
     // (`account_hash`) is signed in here. Otherwise the call goes elsewhere.
     const rowHash = row?.account_hash ?? null;
-    return rowHash === null ? null : { index, hash: rowHash };
+    if (rowHash !== null) return { index, hash: rowHash };
+    // The default slot is not signed in: with no account named, the one
+    // signed-in account here is the only sensible pick. Several, or none,
+    // is a miss the origin fails over (`account_not_found`, before dispatch).
+    const signedIn = roster.accounts.filter((a) => a.account_hash != null);
+    const only = signedIn.length === 1 ? signedIn[0] : undefined;
+    return only?.account_hash == null
+      ? null
+      : { index: only.index, hash: only.account_hash };
   }
   const row = roster.accounts.find((a) => a.account_hash === hash);
   return row === undefined ? null : { index: row.index, hash };
@@ -152,7 +163,7 @@ const listingKey = async (
   host: TProviderToolHost,
   account: TProviderToolAccount,
 ): Promise<string> =>
-  `${host.provider}:${account.index}:${(await host.cliVersion?.(account)) ?? ""}`;
+  `${host.provider}:${account.hash}:${(await host.cliVersion?.(account)) ?? ""}`;
 
 const handleList = async (
   req: Request,
@@ -298,11 +309,26 @@ const handleCall = async (
   const hostAbort = new AbortController();
   const signal = AbortSignal.any([req.signal, timeout, hostAbort.signal]);
   let timer: ReturnType<typeof setInterval> | null = null;
+  // Work a vendor could not cancel keeps the slot until it ends, for at most
+  // `ABANDONED_CALL_GRACE_MS` (the call is not ours to wait on forever).
+  const abandoned: Promise<void>[] = [];
   const stop = (): void => {
     if (timer !== null) clearInterval(timer);
     timer = null;
     hostAbort.abort();
-    release();
+    // The host registers abandoned work from its own abort listener, which
+    // runs after this one in the same dispatch: decide on the next microtask.
+    queueMicrotask(() => {
+      if (abandoned.length === 0) {
+        release();
+        return;
+      }
+      const grace = new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, deps.abandonedGraceMs);
+        timer.unref?.();
+      });
+      void Promise.race([Promise.all(abandoned), grace]).then(release);
+    });
   };
   const timeoutEvent: TProviderToolCallErrorEvent = {
     code: "provider_tool_timeout",
@@ -331,6 +357,7 @@ const handleCall = async (
         .call(account, call.tool, call.arguments, {
           signal,
           timeoutMs: deps.ceilingMs,
+          holdSlot: (finished) => abandoned.push(finished),
         })
         .then((result: TProviderToolCallResult) =>
           finish(sseEvent("result", result)),

@@ -145,7 +145,13 @@ export const createCodexToolHost = (
             tool: bareProviderToolName(tool),
             arguments: args,
           },
-          { timeoutMs: opts.timeoutMs, signal: opts.signal },
+          {
+            timeoutMs: opts.timeoutMs,
+            signal: opts.signal,
+            ...(opts.holdSlot === undefined
+              ? {}
+              : { onAbandoned: opts.holdSlot }),
+          },
         );
         return callResultOf(result);
       } catch (error) {

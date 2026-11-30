@@ -121,7 +121,7 @@ const fetchOrigin = async (
  * bytes (`ZlibError` / `BrotliDecompressionError`). Same denylist the
  * walker applies in `passthroughHeaders`.
  */
-const stripHopByHopResponseHeaders = (resp: Response): Response => {
+export const stripHopByHopResponseHeaders = (resp: Response): Response => {
   const headers = new Headers(resp.headers);
   for (const h of [
     "content-length",
