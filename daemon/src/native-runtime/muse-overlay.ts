@@ -54,6 +54,24 @@ export type TMuseEndpointTransportSettings = {
  */
 export type TMuseWebSearchMode = "hosted";
 
+/** Set `value` at the dotted `key` of a nested settings object. */
+const setNested = (
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void => {
+  const parts = key.split(".");
+  let node = target;
+  for (const part of parts.slice(0, -1)) {
+    const next = node[part];
+    if (next === null || typeof next !== "object" || Array.isArray(next)) {
+      node[part] = {};
+    }
+    node = node[part] as Record<string, unknown>;
+  }
+  node[parts[parts.length - 1] ?? key] = value;
+};
+
 export type TMuseOverlay = {
   /**
    * Env overlay merged onto a cleaned Muse spawn env. Replaces HOME and all
@@ -181,6 +199,12 @@ export const createMuseExecutionOverlay = async (params: {
   readonly endpointTransport?: TMuseEndpointTransportSettings;
   /** Capture-only seam — see {@link TMuseWebSearchMode}. Omit for the bridge's default (unchanged) behavior. */
   readonly webSearchMode?: TMuseWebSearchMode;
+  /**
+   * The adapter's `isolate(scopes)` fragment (dotted keys, e.g.
+   * `tools.artifact.enabled: false`), written as nested settings on BOTH
+   * overlay forms. Required so a form can never skip the isolation.
+   */
+  readonly isolation: Readonly<Record<string, unknown>>;
   readonly parentDir?: string;
 }): Promise<TMuseOverlay> => {
   // Validate durable auth resolution BEFORE allocating overlay dirs so a
@@ -254,6 +278,9 @@ export const createMuseExecutionOverlay = async (params: {
         ? { tools: { web_search: { mode: params.webSearchMode } } }
         : {}),
     };
+    for (const [key, value] of Object.entries(params.isolation)) {
+      setNested(settings, key, value);
+    }
     const settingsPath = join(museDir, "settings.json");
     writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, {
       mode: 0o600,

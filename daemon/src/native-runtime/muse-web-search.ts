@@ -23,6 +23,21 @@
  * Absolute-path known-safe reads of HOME remain an explicit residual under
  * BOTH modes — local test candidate only; do not invent stronger claims.
  *
+ * ## What a public turn can reach (live 2026-12-01, muse 1.4.25)
+ *
+ * A bare turn lists 25 tools: workflow, read_file, search, read_memory,
+ * work_stop/list, web_fetch, web_search, monitor, cron_create/delete/list,
+ * get/create/update_goal, report_progress, subagent_*, read_skill,
+ * snooze_reminder, write_todos. Memory, cron, skills and plugins live under the
+ * turn's fresh, throwaway HOME, so they hold nothing of the account. The two
+ * that can reach out are `artifact` (publish) and `web_fetch`, which the model
+ * called on instagram.com with NO approval request; the muse adapter pins
+ * `tools.artifact.enabled` and `tools.web_fetch.enabled` off in the overlay
+ * unless the scopes include `account` (`muse-adapter.ts` `isolation`). Hosted
+ * `web_search` arrives as a `toolCall` item named `web_search` (no separate
+ * `webSearch` item kind) and returns pages ABOUT social posts, not the posts.
+ * Approval of any of these is denied by `decideMuseNativeApproval`.
+ *
  * Official `rawArgs` / toolCall `args` for `web_search` are the
  * model-authored JSON object string with a `query` string
  * (`ApprovalRequestParams.rawArgs`; ACP `web_search.query`). Missing or

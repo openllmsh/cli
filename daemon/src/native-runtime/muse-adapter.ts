@@ -82,8 +82,25 @@ export const museMspAdapter: TVariantAdapter = {
     },
   },
   recordKinds: ["web_search"],
-  isolation: [],
-  isolate: (scopes) => isolationFragmentOf("runtime", [], scopes),
+  followsScope: true,
+  isolation: [
+    {
+      key: "tools.artifact.enabled",
+      off: false,
+      why: "Muse's `artifact` tool publishes pages from the serving account (the vendor's publish path); it outlives the request, so it is an account-scope tool and stays off unless the request's scopes include `account`.",
+      evidence:
+        "live check 2026-12-01, muse 1.4.25: `muse serve -c tools.artifact.enabled=null` accepts the key, and the binary carries `capability_ceilings.tools.artifact.enabled` and publish strings, and the bare tool list of a public turn (25 tools) shows no artifact tool",
+    },
+    {
+      key: "tools.web_fetch.enabled",
+      off: false,
+      why: "Muse's `web_fetch` is a machine-local fetch the model reaches on its own (a social-media probe called it on instagram.com with no approval request); the caller brings its own fetch, so it is pinned off unless the request's scopes include `account`.",
+      evidence:
+        "live check 2026-12-01, muse 1.4.25: the settings key is accepted via `muse serve -c tools.web_fetch.enabled=null`, and a public turn with `web_search` declared ran `muse.web_fetch` on https://www.instagram.com/nasa/ with no approval request",
+    },
+  ],
+  isolate: (scopes) =>
+    isolationFragmentOf("runtime", museMspAdapter.isolation, scopes),
   enable: (req, served) =>
     served.includes("web_search")
       ? mapAdapterConfig(req, (config) => ({
@@ -122,4 +139,16 @@ export const museApprovalChoiceOf = (
   const choice = museApprove(input, served);
   if (choice === null) throw new Error("Muse approval produced no choice");
   return choice;
+};
+
+/**
+ * The overlay settings the adapter's `isolate(scopes)` yields (dotted keys,
+ * `tools.artifact.enabled: false` ...): empty under the account scope. Both
+ * overlay forms (bridge and capture) write it.
+ */
+export const museIsolationSettingsOf = (
+  scopes: ReadonlySet<TToolScope>,
+): Readonly<Record<string, unknown>> => {
+  const isolated = museMspAdapter.isolate(scopes);
+  return isolated.form === "runtime" ? isolated.config : {};
 };

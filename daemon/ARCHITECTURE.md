@@ -62,6 +62,17 @@ the proxy stream. Output silence is not a terminal signal; client/stream
 cancellation, setup-RPC timeouts, and the shared pre-commit first-output
 budget remain the bounded failure paths (no absolute post-submit turn cutoff).
 
+**Muse tool surface (live 2026-12-01, muse 1.4.25).** A bare turn lists 25
+tools (workflow, read_file, search, read_memory, work_stop/list, web_fetch,
+web_search, monitor, cron_create/delete/list, get/create/update_goal,
+report_progress, subagent_*, read_skill, snooze_reminder, write_todos); memory,
+cron and skills are local to the turn's throwaway HOME. The overlay's
+`settings.json` carries the msp adapter's `isolate(scopes)` fragment on both
+forms: `tools.artifact.enabled` and `tools.web_fetch.enabled` are `false`
+unless the request's scopes include `account` (`muse-adapter.ts`). Hosted search
+arrives as a `toolCall` named `web_search`; `tests/transport/muse-isolation.live.test.ts`
+pins it.
+
 **Muse read containment remains a release limitation.** Both tested modes
 allowed an absolute read of a synthetic file in the disposable overlay HOME
 without an approval callback, including with the daemon OS sandbox active.

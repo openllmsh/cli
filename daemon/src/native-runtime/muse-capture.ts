@@ -1711,6 +1711,7 @@ export const runMuseNativeCapture = async (
         : {}),
       cwd: params.cwd ?? daemonTempDir(),
       dirPrefix: "muse-capture-",
+      scopes: params.scopes,
       endpointTransport: handle.endpointTransport,
       // Capture-only: server-executed search folds into the captured turn
       // instead of leaking an unresolved `muse.web_search` function_call

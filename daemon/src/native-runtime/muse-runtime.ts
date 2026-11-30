@@ -65,6 +65,7 @@ import type {
   TToolKind,
   TToolScope,
 } from "@openllmsh/sdk/protocol";
+import { PUBLIC_TOOL_SCOPES } from "@openllmsh/sdk/protocol";
 import { cliBin, cliEnv, MUSE_CREDENTIAL_BACKEND } from "../cli-paths";
 import {
   clearMuseStatusObservationCache,
@@ -80,7 +81,7 @@ import { sandboxSpawnArgs } from "../sandbox/exec";
 import { unwrapMuseServeSpawn } from "../sandbox/policy";
 import { daemonTempDir } from "../sandbox/working-set";
 import { DAEMON_VERSION } from "../version";
-import { museApprovalChoiceOf } from "./muse-adapter";
+import { museApprovalChoiceOf, museIsolationSettingsOf } from "./muse-adapter";
 import type {
   TMuseFoldedItem,
   TMuseItemDelta,
@@ -1288,6 +1289,8 @@ export const listMuseModelsDemand = async (
     overlay = await createMuseExecutionOverlay({
       baseEnv,
       mcp: null,
+      // A model listing runs no turn: public isolation, the safe default.
+      isolation: museIsolationSettingsOf(PUBLIC_TOOL_SCOPES),
       parentDir: dirs.runtimeParent,
     });
     const env: NodeJS.ProcessEnv = {
@@ -1381,6 +1384,8 @@ export type TOpenMuseTurnSessionOptions = {
   };
   /** Bridge-capture-only server-executed search folding. Never set by the default bridge path. */
   readonly webSearchMode?: TMuseWebSearchMode;
+  /** The scopes the turn runs under: the overlay's account-feature isolation (both forms). */
+  readonly scopes: ReadonlySet<TToolScope>;
   /**
    * Extra env merged in AFTER the overlay env (e.g. capture's private
    * proxy-hop guard). Receives the per-turn MCP server URL, or `null` when no
@@ -1582,6 +1587,7 @@ export const openMuseTurnSession = async (
       ...(options.webSearchMode !== undefined
         ? { webSearchMode: options.webSearchMode }
         : {}),
+      isolation: museIsolationSettingsOf(options.scopes),
       parentDir: dirs.runtimeParent,
     });
     if (options.signal.aborted) {
@@ -1772,6 +1778,7 @@ export const runMuseNative = async (
         : {}),
       cwd: params.cwd ?? (spawnCwd(params.env) || daemonTempDir()),
       dirPrefix: "muse-turn-",
+      scopes: params.scopes,
       hooks: {
         onToolCall: (name, args) => {
           if (ended) return;
