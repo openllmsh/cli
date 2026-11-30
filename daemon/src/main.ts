@@ -487,6 +487,11 @@ export const main = async (): Promise<void> => {
     } catch (err) {
       logError("agent", err);
     }
+    try {
+      await (await import("./provider-tools/register")).stopProviderToolHosts();
+    } catch (err) {
+      logError("provider-tools", err);
+    }
     // Durable local session hosts are detached from this daemon. The supervisor
     // tracks only disposable children, leaving their PTYs alone.
     await drainDisposableChildren();
@@ -545,6 +550,19 @@ export const main = async (): Promise<void> => {
           return upgraded
             ? undefined
             : new Response("websocket upgrade failed", { status: 400 });
+        }
+        // `/v1/provider-tools/{list,call}`: CLI-only provider tools. Handled
+        // BEFORE the generic `/v1/` branch so they never reach the inference
+        // listener; the credential gate, the cached permission claim and the
+        // one forward to the cloud live in `provider-tools/loopback.ts`.
+        if (
+          url.pathname === "/v1/provider-tools/list" ||
+          url.pathname === "/v1/provider-tools/call"
+        ) {
+          const { handleLoopbackProviderTools } = await import(
+            "./provider-tools/loopback"
+          );
+          return handleLoopbackProviderTools(req);
         }
         if (url.pathname.startsWith("/v1/")) {
           // Stamp every inference response as daemon-served — an
@@ -810,6 +828,15 @@ export const main = async (): Promise<void> => {
   } catch (err) {
     logError("agent", err);
   }
+
+  // The provider-tool hosts (Claude `mcp serve`, Codex app-server) load after
+  // listen too: their runtime graph stays off the cold boot path (§3). A call
+  // that arrives first answers `provider_tool_unavailable`.
+  void import("./provider-tools/register")
+    .then((m) => {
+      m.registerProviderToolHosts();
+    })
+    .catch((err) => logError("provider-tools", err));
 
   // Local discovery is demand-adjacent and not required to bind the port —
   // load it after listen so its probe graph stays off the cold boot path (§3).
