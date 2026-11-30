@@ -3,9 +3,48 @@
  * thread config that turns hosted `web_search` on; the config and the
  * same-name function suppression live in `codex-web-search.ts`.
  */
-import type { TToolKind, TVariantAdapter } from "@openllmsh/sdk/protocol";
+import type {
+  TProviderToolRecord,
+  TToolKind,
+  TVariantAdapter,
+} from "@openllmsh/sdk/protocol";
 import { isolationFragmentOf, mapAdapterConfig } from "@openllmsh/sdk/protocol";
 import { CODEX_HOSTED_WEB_SEARCH_CONFIG } from "./codex-web-search";
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+/**
+ * A COMPLETED `webSearch` item (`item/completed`) as a search record. Only the
+ * completed item carries the real query (`item/started` has an empty one); a
+ * query-less item is noise, not a search. Model families report the query
+ * differently: 5.4 puts it on BOTH `item.query` and `action.query`; 5.6 (sol)
+ * fills `item.query` but nulls `action.query` and reports the fan-out only in
+ * `action.queries`. Fall through all three so no family's search silently
+ * drops.
+ */
+const codexSearchRecordsOf = (
+  event: unknown,
+): ReadonlyArray<TProviderToolRecord> => {
+  const item = asRecord(event);
+  if (item === null || item.type !== "webSearch") return [];
+  const action = asRecord(item.action);
+  const queries = Array.isArray(action?.queries)
+    ? action.queries.filter(
+        (q): q is string => typeof q === "string" && q.length > 0,
+      )
+    : [];
+  const query =
+    typeof item.query === "string" && item.query.length > 0
+      ? item.query
+      : typeof action?.query === "string" && action.query.length > 0
+        ? action.query
+        : (queries[0] ?? "");
+  if (typeof item.id !== "string" || query.length === 0) return [];
+  return [{ id: item.id, query, ...(queries.length > 0 ? { queries } : {}) }];
+};
 
 export const codexAppServerAdapter: TVariantAdapter = {
   provider: "chatgpt",
@@ -36,8 +75,7 @@ export const codexAppServerAdapter: TVariantAdapter = {
           ...CODEX_HOSTED_WEB_SEARCH_CONFIG,
         }))
       : req,
-  // Filled in by the record-producer move (step 3b-3).
-  records: () => [],
+  records: codexSearchRecordsOf,
 };
 
 /**

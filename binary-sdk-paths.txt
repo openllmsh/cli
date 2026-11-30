@@ -218,7 +218,9 @@ packages/sdk/wire/providers/anthropic/response.ts
 packages/sdk/wire/providers/anthropic/streaming.ts
 packages/sdk/wire/providers/anthropic/web-search-domains.ts
 packages/sdk/wire/providers/chatgpt/adapter.ts
+packages/sdk/wire/providers/chatgpt/item-fields.ts
 packages/sdk/wire/providers/chatgpt/request.ts
+packages/sdk/wire/providers/chatgpt/search-item.ts
 packages/sdk/wire/providers/chatgpt/streaming.ts
 packages/sdk/wire/providers/chatgpt/web-search.ts
 packages/sdk/wire/providers/grok/adapter.ts

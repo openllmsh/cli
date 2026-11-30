@@ -3,8 +3,29 @@
  * `tools.web_search.mode`; Muse's own approval narrowing lives in
  * `muse-web-search.ts`.
  */
-import type { TToolKind, TVariantAdapter } from "@openllmsh/sdk/protocol";
+import type {
+  TProviderToolRecord,
+  TToolKind,
+  TVariantAdapter,
+} from "@openllmsh/sdk/protocol";
 import { isolationFragmentOf, mapAdapterConfig } from "@openllmsh/sdk/protocol";
+import type { TMuseSearchToolCall } from "./muse-web-search";
+import { serverSearchCallFromMuseToolCall } from "./muse-web-search";
+
+/** A folded Muse `toolCall` item as a search record (non-search tools, incomplete
+ *  items and query-less payloads report nothing). */
+const museSearchRecordsOf = (
+  event: unknown,
+): ReadonlyArray<TProviderToolRecord> => {
+  if (event === null || typeof event !== "object") return [];
+  const item = event as Partial<TMuseSearchToolCall>;
+  if (typeof item.itemId !== "string") return [];
+  const call = serverSearchCallFromMuseToolCall({
+    ...item,
+    itemId: item.itemId,
+  });
+  return call === null ? [] : [call];
+};
 
 export const museMspAdapter: TVariantAdapter = {
   provider: "muse",
@@ -26,8 +47,7 @@ export const museMspAdapter: TVariantAdapter = {
           webSearchMode: "hosted",
         }))
       : req,
-  // Filled in by the record-producer move (step 3b-3).
-  records: () => [],
+  records: museSearchRecordsOf,
 };
 
 /**

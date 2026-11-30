@@ -39,7 +39,10 @@ import { sandboxSpawnArgs } from "../sandbox/exec";
 import { daemonTempDir } from "../sandbox/working-set";
 import { DAEMON_VERSION } from "../version";
 import type { TClientTool } from "./claude-tool-session";
-import { codexThreadSearchConfig } from "./codex-adapter";
+import {
+  codexAppServerAdapter,
+  codexThreadSearchConfig,
+} from "./codex-adapter";
 import { CodexModelContextCatalog } from "./codex-model-context";
 import { suppressHostedSearchClientTool } from "./codex-web-search";
 import type { TNativeRunResult } from "./types";
@@ -575,32 +578,8 @@ class CodexAppServerClient {
         // Only the COMPLETED item carries the real query (`item/started` has an
         // empty one). Report it so the serve layer re-encodes the lifecycle on
         // the client's wire; a query-less item is noise, not a search.
-        if (params?.item?.type === "webSearch") {
-          const item = params.item;
-          const queries = Array.isArray(item.action?.queries)
-            ? item.action.queries.filter(
-                (q): q is string => typeof q === "string" && q.length > 0,
-              )
-            : [];
-          // Model families report the query differently: 5.4 puts it on BOTH
-          // `item.query` and `action.query`; 5.6 (sol) fills `item.query` but
-          // nulls `action.query` and reports the fan-out only in
-          // `action.queries`. Fall through all three so no family's search
-          // silently drops.
-          const query =
-            typeof item.query === "string" && item.query.length > 0
-              ? item.query
-              : typeof item.action?.query === "string" &&
-                  item.action.query.length > 0
-                ? item.action.query
-                : (queries[0] ?? "");
-          if (typeof item.id === "string" && query.length > 0) {
-            sink.onWebSearch?.({
-              id: item.id,
-              query,
-              ...(queries.length > 0 ? { queries } : {}),
-            });
-          }
+        for (const call of codexAppServerAdapter.records(params?.item)) {
+          sink.onWebSearch?.(call);
         }
         return;
       case "thread/tokenUsage/updated": {

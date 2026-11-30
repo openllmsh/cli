@@ -18,7 +18,7 @@
  */
 
 import type { TChatCompletionChunk, TUsage } from "@openllmsh/sdk/protocol";
-import { serverSearchCallFromMuseToolCall } from "./muse-web-search";
+import { museMspAdapter } from "./muse-adapter";
 
 /** Official fold item fields this mapper actually reads. */
 export type TMuseFoldedItem = {
@@ -210,8 +210,8 @@ export const createMuseTurnState = (params: {
     // Host-native web_search → canonical server_search_calls. Filesystem
     // `search` and every other toolCall stay silent here (not tool_calls).
     if (item.kind === "toolCall") {
-      const call = serverSearchCallFromMuseToolCall(item);
-      if (call === null) return null;
+      const [call] = museMspAdapter.records(item);
+      if (call === undefined) return null;
       if (reportedSearches.has(call.id)) return null;
       reportedSearches.add(call.id);
       sawOutput = true;
