@@ -20,6 +20,7 @@ import type {
   TDaemonSessionLost,
   TMediaDefaultRequest,
   TMediaPersistError,
+  TPermissionClaimRequest,
   TPlanSurface,
   TRelayChannelResponse,
   TVideoIdFields,
@@ -39,12 +40,13 @@ import {
   HOP_GRANT_HEADER,
   MediaDefaultRequest,
   MODEL_CAPABILITIES_OPEN_CAP,
+  PermissionClaimResponse,
   PLAN_SURFACE_QUERY_KEY,
   RelayChannelResponse,
   TEAM_SERVE_CAP,
   VideoJobPlanRequest,
 } from "@openllmsh/sdk/protocol";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { clientFieldsForRecord } from "./client-request-context";
 import { daemonEnv, deviceId } from "./env";
 import { enqueueHoldRecord } from "./hold-outbox";
@@ -325,6 +327,45 @@ const planHeaders = (hopGrant?: string, callerKey?: string): Headers => {
   headers.set(DAEMON_CAPS_HEADER, DAEMON_CAPS_HOLDS);
   if (hopGrant !== undefined) headers.set(HOP_GRANT_HEADER, hopGrant);
   return headers;
+};
+
+/**
+ * The permission claim for one of this user's OWN devices (a fleet peer), as
+ * the `daemon` consumer, from `POST /api/daemon/permission-claim`. It is
+ * minted for the CALLER's key (`callerKey`, the request's own bearer), never
+ * for this daemon's device key, so a narrow caller can't borrow the device's
+ * access. Never throws: any failure is null, which the peer reads as public
+ * only. Never used for a team hop.
+ */
+const decodePermissionClaimResponse = Schema.decodeUnknownOption(
+  PermissionClaimResponse,
+);
+
+export const fetchPermissionClaim = async (
+  peerKeyId: string,
+  callerKey: string,
+  signal?: AbortSignal,
+): Promise<string | null> => {
+  const request: TPermissionClaimRequest = {
+    device_key_id: peerKeyId,
+    consumer: "daemon",
+  };
+  try {
+    const resp = await cloudFetch(cloudUrl("/api/daemon/permission-claim"), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${callerKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(request),
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (!resp.ok) return null;
+    const decoded = decodePermissionClaimResponse(await resp.json());
+    return Option.isSome(decoded) ? decoded.value.permission_claim : null;
+  } catch {
+    return null;
+  }
 };
 
 export const fetchPlan = async (

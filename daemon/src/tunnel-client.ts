@@ -134,6 +134,11 @@ export type TTunnelToPeerArgs = {
   userAgent?: string | null;
   /** Per-request team grant; channel admission has its own initial grant. */
   teamGrant?: string;
+  /**
+   * Cloud-signed claim (consumer `daemon`, aud = this peer) for a same-user
+   * fleet hop. Never sent with a team grant: a team leg is public only.
+   */
+  permissionClaim?: string;
   /** Scopes a reusable cross-user relay channel. */
   teamId?: string;
   signal: AbortSignal;
@@ -157,6 +162,9 @@ const tunnelToPeerLive: TTunnelToPeer = async (args) => {
       ? { user_agent: args.userAgent.slice(0, 512) }
       : {}),
     ...(args.teamGrant === undefined ? {} : { team_grant: args.teamGrant }),
+    ...(args.permissionClaim === undefined || args.teamGrant !== undefined
+      ? {}
+      : { permission_claim: args.permissionClaim }),
     ...(args.fleetProvider === undefined
       ? {}
       : { fleet_provider: args.fleetProvider }),

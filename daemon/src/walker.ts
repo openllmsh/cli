@@ -214,6 +214,7 @@ import {
   isClientHangUp,
   sseResponseForClient,
 } from "./client-encode";
+import { fetchPermissionClaim } from "./cloud-client";
 import {
   activeExecutionSelection,
   activeExecutionSelectionOverrides,
@@ -2662,8 +2663,19 @@ const tryFleetTunnel = async (
       if (attempted.has(peerKeyId)) continue;
       attempted.add(peerKeyId);
       try {
+        // A same-user peer gets a claim for the CALLER's key, addressed to it;
+        // without the caller's own key (a tunnel arrival) there is none.
+        const permissionClaim =
+          args.callerKey === undefined
+            ? null
+            : await fetchPermissionClaim(
+                peerKeyId,
+                args.callerKey,
+                args.req.signal,
+              );
         const res = await tunnelToPeer({
           keyId: peerKeyId,
+          ...(permissionClaim === null ? {} : { permissionClaim }),
           fleetProvider: hop.provider,
           fleetModel: hop.modelId,
           surface:
