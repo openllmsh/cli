@@ -5,6 +5,7 @@ packages/sdk/client/index.ts
 packages/sdk/client/relay-mux.ts
 packages/sdk/client/vault.ts
 packages/sdk/mcp/handle.ts
+packages/sdk/mcp/host-upstreams.ts
 packages/sdk/mcp/index.ts
 packages/sdk/mcp/server.ts
 packages/sdk/mcp/tool-catalog.ts
