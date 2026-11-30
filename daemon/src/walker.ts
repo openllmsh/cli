@@ -74,6 +74,7 @@ import {
   resolveDefaultModelCaps,
   resolveModelSettings,
   SERVED_BY_DEVICE_HEADER,
+  STRIPPED_TOOLS_HEADER,
   TOOL_SESSION_HEADER,
   TOOL_UNSUPPORTED_CODE,
   TUNNELED_REQUEST_HEADER,
@@ -3050,8 +3051,6 @@ type THopContinue = typeof HOP_CONTINUE;
 // walk ends unserved.
 const HOP_KIND_DECLINE: unique symbol = Symbol("hop-kind-decline");
 type THopKindDecline = typeof HOP_KIND_DECLINE;
-
-const STRIPPED_TOOLS_HEADER = "x-openllm-stripped-tools";
 
 // Internal only: lets `runWalker` retain the actual overflowing hop while
 // `walkPlan` continues to return a Response for its normal path. It is removed
