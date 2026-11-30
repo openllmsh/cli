@@ -22,6 +22,7 @@ import { cliVersion } from "../delegation/spawn";
 import {
   artifactInputSchema,
   artifactRefusal,
+  scrubArtifactResult,
   withArtifactFile,
 } from "./artifact-adapter";
 import type { ClaudeMcpServeSession } from "./claude-mcp-serve";
@@ -133,7 +134,8 @@ export const createClaudeToolHost = (
               abandoned,
             )
           : await session.callTool(tool, args, callOpts);
-      return callResultOf(raw);
+      const result = callResultOf(raw);
+      return tool === "Artifact" ? scrubArtifactResult(result) : result;
     },
   };
 };

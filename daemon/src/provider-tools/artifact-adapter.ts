@@ -151,6 +151,11 @@ export const artifactInputSchema = (
     type: "object",
     properties: {
       ...kept,
+      action: {
+        type: "string",
+        enum: ["publish"],
+        description: "Only publish is available.",
+      },
       content: { type: "string", description: "The page, as HTML." },
       filename: {
         type: "string",
@@ -243,3 +248,68 @@ export const withArtifactFile = async <T>(
     }
   }
 };
+
+const PATH_RESULT_KEYS: ReadonlySet<string> = new Set([
+  "path",
+  "file_path",
+  "filePath",
+  "paths",
+]);
+
+const stripPathKeys = (value: unknown, depth = 0): unknown => {
+  if (depth > 8 || typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value))
+    return value.map((v) => stripPathKeys(v, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !PATH_RESULT_KEYS.has(key))
+      .map(([key, inner]) => [key, stripPathKeys(inner, depth + 1)]),
+  );
+};
+
+const redactDir = (text: string): string => {
+  const dirs = [join(daemonTempDir(), "artifact"), daemonTempDir()];
+  let out = text;
+  for (const dir of dirs) out = out.split(dir).join("[redacted]");
+  return out;
+};
+
+const scrubText = (text: string): string => {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null) {
+      return redactDir(JSON.stringify(stripPathKeys(parsed)));
+    }
+  } catch {
+    // not JSON: redact only
+  }
+  return redactDir(text);
+};
+
+/**
+ * An `Artifact` result goes to the remote caller, so it must not carry this
+ * machine's filesystem paths: JSON text loses its `path`-like fields, and any
+ * remaining mention of the daemon temp dir is redacted.
+ */
+export const scrubArtifactResult = <
+  T extends {
+    content: ReadonlyArray<Record<string, unknown>>;
+    structuredContent?: Record<string, unknown>;
+  },
+>(
+  result: T,
+): T => ({
+  ...result,
+  content: result.content.map((part) =>
+    typeof part.text === "string"
+      ? { ...part, text: scrubText(part.text) }
+      : part,
+  ),
+  ...(result.structuredContent === undefined
+    ? {}
+    : {
+        structuredContent: JSON.parse(
+          redactDir(JSON.stringify(stripPathKeys(result.structuredContent))),
+        ) as Record<string, unknown>,
+      }),
+});
