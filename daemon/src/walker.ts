@@ -50,6 +50,7 @@ import type {
   TModelSettings,
   TRequestStatus,
   TServerSearchCall,
+  TToolArrival,
   TToolHitKind,
   TVariantAdapter,
 } from "@openllmsh/sdk/protocol";
@@ -284,6 +285,8 @@ import {
 } from "./subscription-accounts";
 import { observeTeamResponseStream } from "./team-leg-body";
 import { isTeamHop, tryDirectTeamLeg } from "./team-leg-client";
+import { currentTeamGrantFieldsOf } from "./team-request-context";
+import { observeToolAccess } from "./tool-access-observe";
 import type { TTunnelToPeer } from "./tunnel-client";
 import {
   isPreDispatchTunnelError,
@@ -2812,6 +2815,21 @@ export const runWalker = async (args: TWalkArgs): Promise<Response> => {
       "the plan contains a subscription provider the daemon has no upstream for",
     );
   }
+
+  // Tool access (issue #1120, observe mode): the arrival is the signed team
+  // grant's, narrowed per hop by `isTeamHop`; never a caller header.
+  const grantedTeam = currentTeamGrantFieldsOf() !== null;
+  const observedArrivals: TToolArrival[] = [];
+  if (grantedTeam || hops.some(isTeamHop)) observedArrivals.push("team");
+  if (!grantedTeam && hops.some((hop) => !isTeamHop(hop))) {
+    observedArrivals.push("owner");
+  }
+  await observeToolAccess({
+    req: args.req,
+    wire: toolWireOfSurface(args.surface),
+    rawBody: args.rawBody,
+    arrivals: observedArrivals,
+  });
 
   // First: walk the plan as-is. LAST-RESORT compaction (below) only runs if that
   // whole walk fails on SIZE — every hop oversized — so a healthy request never
