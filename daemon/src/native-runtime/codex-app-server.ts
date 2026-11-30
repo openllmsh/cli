@@ -116,6 +116,14 @@ type TThreadSink = {
   ) => void;
 };
 
+/** Per-call limits for {@link CodexAppServerClient.request}. */
+export type TCodexRequestOptions = {
+  /** Replaces the 30 s default. */
+  readonly timeoutMs?: number;
+  /** Rejects the call when aborted. */
+  readonly signal?: AbortSignal;
+};
+
 export type TCodexAppServerClientOptions = {
   /**
    * Extra argv inserted after `app-server` (e.g. `-c chatgpt_base_url=…`).
@@ -390,6 +398,7 @@ class CodexAppServerClient {
     for (const [, sink] of this.sinks) sink.onCompleted("failed", reason);
     this.sinks.clear();
     this.threadContextKeys.clear();
+    this.toolThread = null;
     this.stdin = null;
     this.initialized = null; // next request respawns (shared warm client only)
   }
@@ -404,23 +413,49 @@ class CodexAppServerClient {
     this.send(params === undefined ? { method } : { method, params });
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
+  /**
+   * One JSON-RPC request. `timeoutMs` replaces the 30 s default (a connector
+   * tool call outlives it) and `signal` rejects the call when the caller gives
+   * up; the child keeps running either way.
+   */
+  request(
+    method: string,
+    params: unknown,
+    options: TCodexRequestOptions = {},
+  ): Promise<unknown> {
     const id = this.nextId++;
+    const timeoutMs = options.timeoutMs ?? RPC_TIMEOUT_MS;
     return new Promise<unknown>((resolve, reject) => {
+      const signal = options.signal;
+      const onAbort = (): void => {
+        if (this.pending.delete(id)) {
+          clearTimeout(timer);
+          reject(new Error(`codex app-server ${method} aborted`));
+        }
+      };
       const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
         if (this.pending.delete(id)) {
           reject(new Error(`codex app-server ${method} timed out`));
         }
-      }, RPC_TIMEOUT_MS);
+      }, timeoutMs);
+      if (signal?.aborted === true) {
+        clearTimeout(timer);
+        reject(new Error(`codex app-server ${method} aborted`));
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
       // Wrap both settle paths so the timeout can't outlive the response (a
       // settled RPC's timer would otherwise stay armed for the full budget).
       this.pending.set(id, {
         resolve: (result) => {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
           resolve(result);
         },
         reject: (err) => {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
           reject(err);
         },
       });
@@ -431,10 +466,63 @@ class CodexAppServerClient {
         this.send({ id, method, params });
       } catch (error) {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         this.pending.delete(id);
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
+  }
+
+  /**
+   * The thread-less tool helper: the one hidden EPHEMERAL thread connector
+   * tools are called through (`mcpServer/tool/call` needs a `threadId`;
+   * `thread/start` starts no turn). Re-created after a respawn, never shared
+   * with an inference thread, never persisted.
+   */
+  private toolThread: Promise<string> | null = null;
+
+  private async toolThreadId(options: TCodexRequestOptions): Promise<string> {
+    await this.ensureStarted();
+    if (this.toolThread === null) {
+      const opened = this.request(
+        "thread/start",
+        { ephemeral: true, approvalPolicy: "never", sandbox: "read-only" },
+        options,
+      ).then((result) => {
+        const id = (result as { thread?: { id?: unknown } }).thread?.id;
+        if (typeof id !== "string" || id.length === 0) {
+          throw new Error("codex app-server returned no tool thread");
+        }
+        return id;
+      });
+      this.toolThread = opened;
+      opened.catch(() => {
+        if (this.toolThread === opened) this.toolThread = null;
+      });
+    }
+    return this.toolThread;
+  }
+
+  /** `mcpServerStatus/list`: every MCP server this account has, with its
+   *  tools (`app/list` fails on a real daemon and only names apps). */
+  async listMcpServerStatus(
+    options: TCodexRequestOptions = {},
+  ): Promise<unknown> {
+    await this.ensureStarted();
+    return this.request("mcpServerStatus/list", { limit: 100 }, options);
+  }
+
+  /** `mcpServer/tool/call` through the hidden tool thread. */
+  async callMcpServerTool(
+    call: {
+      readonly server: string;
+      readonly tool: string;
+      readonly arguments: Record<string, unknown>;
+    },
+    options: TCodexRequestOptions = {},
+  ): Promise<unknown> {
+    const threadId = await this.toolThreadId(options);
+    return this.request("mcpServer/tool/call", { threadId, ...call }, options);
   }
 
   /** Respond to a held server→client request (a dynamic-tool call) with the

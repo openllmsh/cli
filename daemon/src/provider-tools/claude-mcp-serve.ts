@@ -1,0 +1,355 @@
+/**
+ * One long-lived `claude mcp serve` child per Claude account (the Claude tool
+ * host's transport, issue #1120 §4 / step 6).
+ *
+ * Why this process: Artifact and RemoteTrigger exist only inside the Claude
+ * Code CLI, and `mcp serve` exposes them with no model turn. The Artifact gate
+ * returns `sdk_default_off` for the `mcp` entrypoint unless
+ * `CLAUDE_CODE_ARTIFACT=1` (verified with `tools/list`, Claude Code 2.1.332,
+ * live 2026-11-30), so the child gets that switch and nothing else new.
+ *
+ * Spawn rules (all enforced here, pinned by tests):
+ * - env is `cleanNativeSpawnEnv(cliEnv("claude_code", index))` plus
+ *   `CLAUDE_CODE_ARTIFACT=1`, with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
+ *   deleted (Artifact publishing is network traffic that variable would cut;
+ *   `cleanNativeSpawnEnv` copies `process.env`, so it must be removed after);
+ * - argv goes through `sandboxSpawnArgs` with `probe: unwrapKeychainSpawn(
+ *   "claude_code")`: the isolated login is keychain-backed, and a spawn
+ *   outside the daemon's keychain wrapper risks a keychain prompt;
+ * - cwd is a private directory under `daemonTempDir()` (the sandbox grants no
+ *   `/tmp`), never the user's project;
+ * - the child is reaped after an idle period and respawned on demand, and is
+ *   never reaped while a call is in flight.
+ */
+
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { TSupervisedChild } from "../child-supervisor";
+import { superviseSpawn } from "../child-supervisor";
+import { cliBin, cliEnv } from "../cli-paths";
+import { logWarn, safeDiagnosticMessage } from "../logger";
+import { cleanNativeSpawnEnv } from "../native-runtime/types";
+import { sandboxSpawnArgs } from "../sandbox/exec";
+import { unwrapKeychainSpawn } from "../sandbox/policy";
+import { daemonTempDir } from "../sandbox/working-set/base";
+
+/** The idle period after which the child is reaped (respawned on demand). */
+export const CLAUDE_MCP_SERVE_IDLE_MS = 5 * 60_000;
+
+/** The undocumented switch that turns the Artifact tools on for `mcp serve`. */
+export const CLAUDE_ARTIFACT_ENV = "CLAUDE_CODE_ARTIFACT";
+
+/** Never set on this child: it would cut the Artifact publish's network. */
+export const CLAUDE_DISABLE_TRAFFIC_ENV =
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
+
+/** The env for the `mcp serve` child of account `index`. */
+export const claudeMcpServeEnv = (index: number): Record<string, string> => {
+  const env = cleanNativeSpawnEnv(cliEnv("claude_code", index));
+  env[CLAUDE_ARTIFACT_ENV] = "1";
+  delete env[CLAUDE_DISABLE_TRAFFIC_ENV];
+  return env;
+};
+
+/** The private working directory of the child, under the daemon temp dir. */
+export const claudeToolCwd = (): string => {
+  const dir = join(daemonTempDir(), "claude-tools");
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    // The spawn reports the failure.
+  }
+  return dir;
+};
+
+/** `[bin, "mcp", "serve"]` through the sandbox, unwrapped for the keychain. */
+export const claudeMcpServeArgv = (bin: string): string[] =>
+  sandboxSpawnArgs([bin, "mcp", "serve"], {
+    probe: unwrapKeychainSpawn("claude_code"),
+  });
+
+type TPending = {
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: Error) => void;
+};
+
+export type TMcpRequestOptions = {
+  readonly timeoutMs: number;
+  readonly signal: AbortSignal;
+};
+
+const spawnClaudeMcpServe = (bin: string, index: number): TSupervisedChild => {
+  const env = claudeMcpServeEnv(index);
+  return superviseSpawn(claudeMcpServeArgv(bin), {
+    kind: "mcp-helper",
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+    cwd: claudeToolCwd(),
+    env,
+  });
+};
+
+/** A JSON-RPC session with one `claude mcp serve` child. */
+export class ClaudeMcpServeSession {
+  private child: TSupervisedChild | null = null;
+  private ready: Promise<void> | null = null;
+  private nextId = 1;
+  private readonly pending = new Map<number, TPending>();
+  private inflight = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private tools: ReadonlyArray<Record<string, unknown>> = [];
+
+  constructor(
+    private readonly index: number,
+    private readonly binPath: string,
+    private readonly idleMs: number = CLAUDE_MCP_SERVE_IDLE_MS,
+    private readonly spawn: (
+      bin: string,
+      index: number,
+    ) => TSupervisedChild = spawnClaudeMcpServe,
+  ) {}
+
+  /** True while a child is running (test and diagnostics seam). */
+  get running(): boolean {
+    return this.child !== null;
+  }
+
+  private armIdle(): void {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    if (this.child === null || this.inflight > 0) return;
+    this.idleTimer = setTimeout(() => {
+      // Never reap mid-call.
+      if (this.inflight === 0) void this.stop();
+    }, this.idleMs);
+    this.idleTimer.unref?.();
+  }
+
+  /** Terminate the child; the next call respawns it. */
+  async stop(): Promise<void> {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    const child = this.child;
+    this.child = null;
+    this.ready = null;
+    this.failPending(new Error("claude mcp serve stopped"));
+    if (child !== null) await child.terminate().catch(() => {});
+  }
+
+  private failPending(error: Error): void {
+    for (const [, entry] of this.pending) entry.reject(error);
+    this.pending.clear();
+  }
+
+  private send(message: Record<string, unknown>): void {
+    const stdin = this.child?.subprocess.stdin as
+      | { write: (s: string) => unknown; flush?: () => unknown }
+      | undefined;
+    if (stdin === undefined) throw new Error("claude mcp serve not running");
+    stdin.write(`${JSON.stringify(message)}\n`);
+    stdin.flush?.();
+  }
+
+  private async pump(
+    child: TSupervisedChild,
+    stdout: ReadableStream<Uint8Array>,
+  ): Promise<void> {
+    const decoder = new TextDecoder();
+    const reader = stdout.getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      for (;;) {
+        const newline = buffer.indexOf("\n");
+        if (newline < 0) break;
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (line.length === 0) continue;
+        try {
+          this.route(JSON.parse(line) as Record<string, unknown>);
+        } catch {
+          // Non-JSON noise on stdout: skip.
+        }
+      }
+    }
+    // The child went away: fail what was in flight and respawn on demand.
+    if (this.child === child) {
+      this.child = null;
+      this.ready = null;
+      this.failPending(new Error("claude mcp serve exited"));
+    }
+  }
+
+  private route(message: Record<string, unknown>): void {
+    const id = message.id;
+    if (typeof id !== "number" || message.method !== undefined) return;
+    const entry = this.pending.get(id);
+    if (entry === undefined) return;
+    this.pending.delete(id);
+    const error = message.error as { message?: unknown } | undefined;
+    if (error !== undefined) {
+      entry.reject(
+        new Error(
+          typeof error.message === "string" ? error.message : "mcp error",
+        ),
+      );
+      return;
+    }
+    entry.resolve(message.result);
+  }
+
+  private rpc(
+    method: string,
+    params: unknown,
+    options: TMcpRequestOptions,
+  ): Promise<unknown> {
+    const id = this.nextId++;
+    return new Promise<unknown>((resolve, reject) => {
+      const { signal } = options;
+      const fail = (reason: string): void => {
+        if (!this.pending.delete(id)) return;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        // Tell the server the caller gave up; the child stays up.
+        try {
+          this.send({
+            jsonrpc: "2.0",
+            method: "notifications/cancelled",
+            params: { requestId: id, reason },
+          });
+        } catch {
+          // child gone
+        }
+        reject(new Error(`claude mcp serve ${method} ${reason}`));
+      };
+      const onAbort = (): void => fail("aborted");
+      const timer = setTimeout(() => fail("timed out"), options.timeoutMs);
+      if (signal.aborted) {
+        clearTimeout(timer);
+        reject(new Error(`claude mcp serve ${method} aborted`));
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      });
+      try {
+        this.send({ jsonrpc: "2.0", id, method, params });
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  /** Spawn and handshake once per child. */
+  private ensure(options: TMcpRequestOptions): Promise<void> {
+    if (this.ready !== null) return this.ready;
+    const child = this.spawn(this.binPath, this.index);
+    this.child = child;
+    void this.pump(
+      child,
+      child.subprocess.stdout as ReadableStream<Uint8Array>,
+    ).catch(() => {});
+    const ready = (async (): Promise<void> => {
+      await this.rpc(
+        "initialize",
+        {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "openllmd", version: "1" },
+        },
+        options,
+      );
+      this.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      const listed = (await this.rpc("tools/list", {}, options)) as {
+        tools?: unknown;
+      };
+      this.tools = Array.isArray(listed.tools)
+        ? listed.tools.filter(
+            (t): t is Record<string, unknown> =>
+              typeof t === "object" && t !== null,
+          )
+        : [];
+    })();
+    this.ready = ready;
+    ready.catch((error: unknown) => {
+      logWarn(
+        "provider-tools",
+        safeDiagnosticMessage`claude mcp serve did not start`,
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+      if (this.ready === ready) {
+        void this.stop();
+      }
+    });
+    return ready;
+  }
+
+  /** Run `body` with the child up and the idle clock paused. */
+  private async withChild<T>(
+    options: TMcpRequestOptions,
+    body: () => Promise<T>,
+  ): Promise<T> {
+    this.inflight += 1;
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    try {
+      await this.ensure(options);
+      return await body();
+    } finally {
+      this.inflight -= 1;
+      this.armIdle();
+    }
+  }
+
+  /** The tools this child lists (Artifact only when the switch took). */
+  async listTools(
+    options: TMcpRequestOptions,
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    return this.withChild(options, async () => this.tools);
+  }
+
+  /** `tools/call`: the MCP `CallToolResult` as the child returned it. */
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    options: TMcpRequestOptions,
+  ): Promise<unknown> {
+    return this.withChild(options, () =>
+      this.rpc("tools/call", { name, arguments: args }, options),
+    );
+  }
+}
+
+/** One session per Claude account index (the roster index is device-local). */
+const sessions = new Map<number, ClaudeMcpServeSession>();
+
+export const claudeMcpServeSession = (index: number): ClaudeMcpServeSession => {
+  const existing = sessions.get(index);
+  if (existing !== undefined) return existing;
+  const created = new ClaudeMcpServeSession(index, cliBin("claude_code"));
+  sessions.set(index, created);
+  return created;
+};
+
+/** Stop every session (daemon shutdown, tests). */
+export const stopClaudeMcpServeSessions = async (): Promise<void> => {
+  const all = [...sessions.values()];
+  sessions.clear();
+  await Promise.all(all.map((s) => s.stop()));
+};

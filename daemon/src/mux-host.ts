@@ -5,6 +5,7 @@ import {
   MEDIA_HTTP_CAP,
   MEDIA_HTTP_VIDEO_CAP,
   MUX_CAP,
+  PROVIDER_TOOLS_CAP,
   REALTIME_DUPLEX_CAP,
   RTC_CAP,
   SEEDGATE_CAP,
@@ -95,6 +96,8 @@ export const DAEMON_MUX_CAPS = [
   // Accepts the consumer-derived `client_kind` / `client_host` on a tunnel
   // OPEN (origin sends them only to daemons advertising this).
   CLIENT_ORIGIN_CAP,
+  // Serves provider_tools_list / provider_tool_call (tool hosts, issue #1120).
+  PROVIDER_TOOLS_CAP,
 ] as const;
 // `REALTIME_DUPLEX_CAP` ("realtime1") ENABLED — the prior "not yet advertised"
 // state is resolved. A live probe through this exact source path
@@ -988,7 +991,7 @@ export const createMuxOnStream = ({
     realtime: (stream, open) => serveMuxRealtime(stream, open),
     agent: (stream, open) =>
       (agent ?? agentStreamHandler ?? unavailableAgentHandler)(stream, open),
-    admitTunnel: () => admitMuxTunnel(),
+    admitTunnel: (open) => admitMuxTunnel(open),
     invalidOpenCode: "invalid_tunnel",
   });
 

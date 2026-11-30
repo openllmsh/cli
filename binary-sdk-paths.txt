@@ -16,6 +16,7 @@ packages/sdk/mcp/tools/memory-config.ts
 packages/sdk/mcp/tools/memory.ts
 packages/sdk/mcp/tools/model-priority.ts
 packages/sdk/mcp/tools/openllm.ts
+packages/sdk/mcp/tools/provider-tools.ts
 packages/sdk/mcp/types.ts
 packages/sdk/openapi/call.ts
 packages/sdk/openapi/index.ts
@@ -74,6 +75,8 @@ packages/sdk/protocol/plan-surface.ts
 packages/sdk/protocol/provider-models.ts
 packages/sdk/protocol/provider-status.ts
 packages/sdk/protocol/provider-tier.ts
+packages/sdk/protocol/provider-tool-catalog.ts
+packages/sdk/protocol/provider-tools.ts
 packages/sdk/protocol/provider-usage.ts
 packages/sdk/protocol/providers.ts
 packages/sdk/protocol/public-usage-index.ts

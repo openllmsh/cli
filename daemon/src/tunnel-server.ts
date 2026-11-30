@@ -22,14 +22,17 @@
 
 import type {
   TTunnelForwardHeaders,
+  TTunnelStreamOpenPayload,
   TTunnelSurface,
 } from "@openllmsh/sdk/protocol";
 import {
   FLEET_MODEL_HEADER,
   FLEET_PROVIDER_HEADER,
   HOP_GRANT_HEADER,
+  isProviderToolTunnelSurface,
   MEDIA_PERSISTENCE_BROWSER,
   MEDIA_PERSISTENCE_REQUEST_HEADER,
+  PROVIDER_TOOL_CALL_MAX_BYTES,
   TEAM_GRANT_HEADER,
   TUNNEL_MEDIA_MAX_BODY_BYTES,
   TUNNELED_REQUEST_HEADER,
@@ -37,7 +40,10 @@ import {
   tunnelResponseHeadersFromHttp,
 } from "@openllmsh/sdk/protocol";
 import { StreamResetError } from "@openllmsh/sdk/tunnel/stream-reset-error";
-import type { TServeTunnel } from "@openllmsh/sdk/tunnel/streams";
+import type {
+  TServeTunnel,
+  TServeTunnelResponse,
+} from "@openllmsh/sdk/tunnel/streams";
 import { warmCapTokenCounter } from "@openllmsh/sdk/wire/lib/canonical/token-estimate";
 import {
   FORWARDED_CLIENT_HOST_HEADER,
@@ -46,6 +52,11 @@ import {
 import { handleInference } from "./listener";
 import { logInfo, logWarn, safeDiagnosticMessage } from "./logger";
 import { withClaimArrival } from "./permission-claim";
+import { canBeginProviderToolCall } from "./provider-tools/capacity";
+import {
+  handleProviderToolsRequest,
+  PROVIDER_ACCOUNT_REQUEST_HEADER,
+} from "./provider-tools/handler";
 import { beginRequest, endRequest } from "./self-update";
 import {
   admitTeamGrantForChannel,
@@ -103,6 +114,10 @@ const surfacePath = (
       return `/v1/videos/${encodeURIComponent(videoId ?? "")}`;
     case "video_content":
       return `/v1/videos/${encodeURIComponent(videoId ?? "")}/content`;
+    case "provider_tools_list":
+      return "/v1/provider-tools/list";
+    case "provider_tool_call":
+      return "/v1/provider-tools/call";
   }
 };
 
@@ -410,9 +425,105 @@ const bodyWithSizeLimit = (
   });
 };
 
-/** Admission remains daemon-owned so concurrent mux tunnels share one cap. */
-export const admitMuxTunnel = (): "tunnel_busy" | null =>
-  canServeTunnel() ? null : "tunnel_busy";
+/**
+ * A provider-tool OPEN arriving as a team leg: a team grant, a team channel
+ * scope (a team channel without a grant would otherwise fall through to
+ * same-user), or a hop grant. Teams never open these surfaces.
+ */
+const isTeamProviderToolOpen = (open: {
+  readonly headers?: TTunnelForwardHeaders;
+}): boolean =>
+  teamGrantFromStreamOpen(open) !== null ||
+  currentTeamChannelScope() !== null ||
+  open.headers?.hop_grant !== undefined;
+
+/**
+ * Admission remains daemon-owned so concurrent mux tunnels share one cap. A
+ * provider-tool surface is refused for a team BEFORE any slot is taken and
+ * counts against its own limit, never inference's served-tunnel slots.
+ */
+export const admitMuxTunnel = (
+  open?: TTunnelStreamOpenPayload,
+): "tunnel_busy" | "unauthorized" | null => {
+  if (open !== undefined && isProviderToolTunnelSurface(open.surface)) {
+    if (isTeamProviderToolOpen(open)) return "unauthorized";
+    return canBeginProviderToolCall() ? null : "tunnel_busy";
+  }
+  return canServeTunnel() ? null : "tunnel_busy";
+};
+
+/**
+ * Serve a provider-tool OPEN: refuse a team (again, defence in depth), read
+ * the bounded body, and run the daemon handler under the tunnel's claim
+ * arrival. It never takes a served-tunnel slot; the handler holds its own
+ * provider-tool slot for the life of the SSE stream.
+ */
+export const serveProviderToolTunnel = async (
+  open: TTunneledOpen,
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  handle: (req: Request) => Promise<Response> = handleProviderToolsRequest,
+): Promise<TServeTunnelResponse> => {
+  if (isTeamProviderToolOpen(open)) {
+    throw new StreamResetError("unauthorized", "team_provider_tool_refused");
+  }
+  beginRequest();
+  let completed = false;
+  const complete = (): void => {
+    if (completed) return;
+    completed = true;
+    signal.removeEventListener("abort", complete);
+    endRequest();
+  };
+  signal.addEventListener("abort", complete, { once: true });
+  try {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const reader = body.getReader();
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > PROVIDER_TOOL_CALL_MAX_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw new StreamResetError(
+          "invalid_tunnel",
+          "provider_tool_body_too_large",
+        );
+      }
+      chunks.push(next.value);
+    }
+    const bytes = combineChunks(chunks, total);
+    const headers = new Headers({ "content-type": "application/json" });
+    if (open.headers?.provider_account !== undefined) {
+      headers.set(
+        PROVIDER_ACCOUNT_REQUEST_HEADER,
+        open.headers.provider_account,
+      );
+    }
+    const request = new Request(
+      `http://127.0.0.1${surfacePath(open.surface, undefined)}`,
+      { method: "POST", headers, body: bytes as unknown as BodyInit, signal },
+    );
+    const response = await withClaimArrival(
+      {
+        kind: "tunnel",
+        consumer: open.consumer === "daemon" ? "daemon" : "browser",
+        claim: open.headers?.permission_claim ?? null,
+      },
+      () => handle(request),
+    );
+    return {
+      status: response.status,
+      headers: tunnelResponseHeadersFromHttp(response.headers),
+      body: response.body,
+      onComplete: complete,
+    };
+  } catch (error) {
+    complete();
+    throw error;
+  }
+};
 
 /**
  * Build a mux tunnel server over `dispatch`. Pure: returns a serving function
@@ -431,6 +542,10 @@ export const createMuxTunnelServer =
     reportCompletion: TTeamLegCompletionReporter = reportTeamLegCompletion,
   ): TServeTunnel =>
   async (open, body, signal) => {
+    // Provider tools take their own path BEFORE any served-tunnel slot.
+    if (isProviderToolTunnelSurface(open.surface)) {
+      return serveProviderToolTunnel(open, body, signal);
+    }
     // A team leg is decided by its signed grant alone: it never reads a claim.
     const dispatchTeamArrival = (
       request: Request,
