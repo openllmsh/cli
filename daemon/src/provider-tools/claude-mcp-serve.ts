@@ -266,7 +266,14 @@ export class ClaudeMcpServeSession {
           void this.stop();
         }
       };
-      const onAbort = (): void => fail("aborted");
+      const onAbort = (): void => {
+        // A deadline signal (handler's AbortSignal.timeout) is a timeout, not
+        // a client abort: it must recycle a wedged child too.
+        const reason: unknown = signal.reason;
+        const isTimeout =
+          reason instanceof Error && reason.name === "TimeoutError";
+        fail(isTimeout ? "timed out" : "aborted");
+      };
       const timer = setTimeout(() => fail("timed out"), options.timeoutMs);
       if (signal.aborted) {
         clearTimeout(timer);

@@ -384,8 +384,10 @@ only when the request DECLARES the typed server tool (`web_search_*`, Chat
 turns the vendor switch on (Codex `thread/start.config`, Muse overlay, the
 Responses `tools` entry on handrolled hops, Kimi's argument-echo rounds) and
 `isolate(scopes)` keeps the serving account's own features off unless the
-verified claim grants `account`. `servedKinds` and `scopes` are required
-parameters of every native-runtime function; nothing defaults them. Completed
+verified claim grants `account`. `servedKinds` and `scopes` are optional on
+`TNativeServeParams`: a missing `scopes` is public (fail-closed: no account
+features) and a missing `servedKinds` falls back to what the request declares
+and the provider's runtime can run. The walker always passes both. Completed
 search and code runs are re-emitted as canonical provider tool records and
 re-encoded on the client wire (a wire that cannot carry one reports it in
 `x-openllm-dropped-tool-records`). Exact Anthropic native server-tool
