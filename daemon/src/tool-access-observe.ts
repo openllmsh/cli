@@ -1,15 +1,11 @@
-import type {
-  TToolArrival,
-  TToolScope,
-  TToolWire,
-} from "@openllmsh/sdk/protocol";
+import type { TToolArrival, TToolScope } from "@openllmsh/sdk/protocol";
 import {
   allowedScopes,
   checkToolAccess,
   PUBLIC_TOOL_SCOPES,
   TOOL_ACCESS_ENFORCED,
 } from "@openllmsh/sdk/protocol";
-import { decodeToolKinds } from "@openllmsh/sdk/wire/lib/tool-kinds/decode";
+import type { TToolKindDecoding } from "@openllmsh/sdk/wire/lib/tool-kinds/types";
 import { logInfo } from "./logger";
 import { accountScopeOf } from "./permission-claim";
 import { currentTeamGrantFieldsOf } from "./team-request-context";
@@ -37,9 +33,8 @@ export const toolScopesOf = async (
 export type TObserveToolAccessParams = {
   /** The scopes the walk runs under (`toolScopesOf`). */
   readonly scopes: ReadonlySet<TToolScope>;
-  readonly wire: TToolWire;
-  /** The raw inbound body, exactly as parsed from the caller's bytes. */
-  readonly rawBody: unknown;
+  /** The request's tool kinds, decoded once by `runWalker` (`toolDecoding`). */
+  readonly decoding: TToolKindDecoding;
   /**
    * Arrivals this walk can serve: `owner` for a hop the requester's own key
    * reaches, `team` for a team hop or a request that arrived on a team grant
@@ -51,14 +46,14 @@ export type TObserveToolAccessParams = {
 /**
  * Observe tool access for one walk (issue #1120, "Observe, then enforce").
  *
- * Decodes the raw body once, judges it against the scopes each arrival may
+ * Judges the already-decoded body against the scopes each arrival may
  * use (account only on a valid signed claim; a missing claim is public) and,
  * while `TOOL_ACCESS_ENFORCED` is false, writes one `tool-access` diagnostics
  * line per refused arrival. Never prompt content: only the kinds. The request
  * is always served unchanged.
  */
 export const observeToolAccess = (params: TObserveToolAccessParams): void => {
-  const decoding = decodeToolKinds(params.wire, params.rawBody);
+  const { decoding } = params;
   if (!decoding.needsAccount) return;
   const key = {
     permissions: params.scopes.has("account")

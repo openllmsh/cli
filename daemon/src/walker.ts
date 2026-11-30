@@ -2883,8 +2883,9 @@ export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
   }
   observeToolAccess({
     scopes: args.toolScopes ?? PUBLIC_TOOL_SCOPES,
-    wire: toolWireOfSurface(args.surface),
-    rawBody: args.rawBody,
+    decoding:
+      args.toolDecoding ??
+      decodeToolKinds(toolWireOfSurface(args.surface), args.rawBody),
     arrivals: observedArrivals,
   });
 
