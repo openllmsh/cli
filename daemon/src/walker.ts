@@ -4391,6 +4391,17 @@ const walkPlan = async (
       if (served === HOP_CONTINUE) {
         if (args.req.signal.aborted)
           return errorJson(499, "client aborted request");
+        // The consumer asked this device for exactly this hop and its route
+        // refused a kind: that is a definitive answer, not "can't serve here".
+        // Declining would make the consumer report its own unrelated state
+        // (e.g. "not signed in"), so the refusal itself goes back.
+        if (isFleetTarget(hop) && toolRefusals.length > 0)
+          return errorJson(
+            400,
+            toolRefusals.join("; "),
+            "invalid_request_error",
+            TOOL_UNSUPPORTED_CODE,
+          );
         if (isFleetTarget(hop))
           return fleetDecline(hop.provider, "unavailable");
         continue;
