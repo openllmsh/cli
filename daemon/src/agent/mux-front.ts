@@ -19,46 +19,62 @@ import {
   pumpAgentCommands,
   sendAgentEvent,
 } from "@openllmsh/sdk/tunnel/streams";
+import { withClaimArrival } from "../permission-claim";
 import type { TAgentDispatcher } from "./dispatcher";
+
+const serveAgentStream = (
+  dispatcher: TAgentDispatcher,
+  stream: Parameters<TServeAgent>[0],
+): void => {
+  let ended = false;
+  const connection = dispatcher.connect({
+    send: (event) => sendAgentEvent(stream, event),
+    replayDone: () => {
+      stream.sendCtrl(encodeJsonPayload({ t: "replay_done" }));
+    },
+    end: (code) => {
+      if (ended) return;
+      ended = true;
+      if (code === undefined) stream.end();
+      else stream.reset(encodeJsonPayload({ code }));
+    },
+  });
+  acceptAgentStream(stream);
+  pumpAgentCommands(stream, connection.command, connection.invalid);
+  stream.onCtrl((payload) => {
+    // Echo consumer heartbeats so its optional liveness timeout sees traffic.
+    const ctrl = parseStreamCtrlPayload(decodeJsonPayload(payload));
+    if (ctrl?.t === "heartbeat" && !ended) {
+      stream.sendCtrl(encodeJsonPayload({ t: "heartbeat" }));
+    }
+    if (ctrl?.t === "focus") connection.focus();
+    if (ctrl?.t === "blur") connection.blur();
+  });
+  const detach = (): void => {
+    ended = true;
+    connection.detach();
+  };
+  stream.onReset(() => {
+    detach();
+  });
+  stream.onEnd(() => {
+    // The consumer half-closed: `detach()` on the consumer side. The engine
+    // session keeps running for a later attach.
+    detach();
+    stream.end();
+  });
+};
 
 export const createAgentStreamHandler =
   (dispatcher: TAgentDispatcher): TServeAgent =>
-  (stream) => {
-    let ended = false;
-    const connection = dispatcher.connect({
-      send: (event) => sendAgentEvent(stream, event),
-      replayDone: () => {
-        stream.sendCtrl(encodeJsonPayload({ t: "replay_done" }));
+  (stream, open) =>
+    // Only a browser reaches here (the seed gate), so the OPEN's claim is
+    // read as a `browser` consumer's: another consumer's claim never verifies.
+    withClaimArrival(
+      {
+        kind: "tunnel",
+        consumer: "browser",
+        claim: open.permission_claim ?? null,
       },
-      end: (code) => {
-        if (ended) return;
-        ended = true;
-        if (code === undefined) stream.end();
-        else stream.reset(encodeJsonPayload({ code }));
-      },
-    });
-    acceptAgentStream(stream);
-    pumpAgentCommands(stream, connection.command, connection.invalid);
-    stream.onCtrl((payload) => {
-      // Echo consumer heartbeats so its optional liveness timeout sees traffic.
-      const ctrl = parseStreamCtrlPayload(decodeJsonPayload(payload));
-      if (ctrl?.t === "heartbeat" && !ended) {
-        stream.sendCtrl(encodeJsonPayload({ t: "heartbeat" }));
-      }
-      if (ctrl?.t === "focus") connection.focus();
-      if (ctrl?.t === "blur") connection.blur();
-    });
-    const detach = (): void => {
-      ended = true;
-      connection.detach();
-    };
-    stream.onReset(() => {
-      detach();
-    });
-    stream.onEnd(() => {
-      // The consumer half-closed: `detach()` on the consumer side. The engine
-      // session keeps running for a later attach.
-      detach();
-      stream.end();
-    });
-  };
+      () => serveAgentStream(dispatcher, stream),
+    );
