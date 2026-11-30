@@ -265,6 +265,18 @@ const handleCall = async (
       "That account is not signed in here.",
     );
   }
+  const refusal = host.preflight?.(call.tool, call.arguments) ?? null;
+  if (refusal !== null) {
+    return new Response(
+      JSON.stringify({
+        error: { message: refusal.message, type: "invalid_request_error" },
+      }),
+      {
+        status: refusal.status,
+        headers: { "content-type": "application/json" },
+      },
+    );
+  }
   const release = beginProviderToolCall();
   if (release === null) {
     return errorResponse(
