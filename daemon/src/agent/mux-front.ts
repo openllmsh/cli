@@ -70,6 +70,12 @@ export const createAgentStreamHandler =
   (stream, open) =>
     // Only a browser reaches here (the seed gate), so the OPEN's claim is
     // read as a `browser` consumer's: another consumer's claim never verifies.
+    //
+    // The arrival covers the synchronous setup only. The agent stream's later
+    // work runs in frame callbacks the mux fires from outside this context, so
+    // a reader there would see no arrival, i.e. a loopback request, which is
+    // public only (fail closed). No agent code reads the account scope today;
+    // `tests/daemon/agent-claim-readers.test.ts` fails if one starts to.
     withClaimArrival(
       {
         kind: "tunnel",

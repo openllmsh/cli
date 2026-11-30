@@ -83,13 +83,20 @@ const nestedPathKey = (value: unknown, depth = 0): string | null => {
 /**
  * Refuse an `Artifact` call the adapter cannot make safe: an unknown or
  * path-like argument (nested too), or a `content` that is not a string. Only
- * the `Artifact` tool is adapted; every other tool is untouched (null).
+ * the `Artifact` tool is adapted and held to its argument list, but a path
+ * key (nested too) is refused for EVERY tool: a caller's path never reaches
+ * this machine's files (`ArtifactData update { file_path }` would read one).
  */
 export const artifactRefusal = (
   tool: string,
   args: Record<string, unknown>,
 ): TArtifactRefusal | null => {
-  if (tool !== "Artifact") return null;
+  if (tool !== "Artifact") {
+    const found = nestedPathKey(args);
+    return found === null
+      ? null
+      : refuse(`A path is never taken from the caller ("${found}").`);
+  }
   for (const key of Object.keys(args)) {
     if (PATH_KEYS.has(key)) {
       return refuse(

@@ -41,7 +41,7 @@ import {
   loopbackClaimIdentity,
   rememberLoopbackClaim,
 } from "../loopback-claim-cache";
-import { accountScopeOf } from "../permission-claim";
+import { accountScopeOf, loopbackClaimRevision } from "../permission-claim";
 import { handleProviderToolsRequest, resolveProviderAccount } from "./handler";
 import { providerToolHost } from "./host-registry";
 
@@ -80,8 +80,9 @@ const refreshLoopbackClaim = async (
     dropLoopbackClaim(identity);
     return;
   }
-  // No revision: a claim minted this minute IS the live policy.
-  rememberLoopbackClaim(identity, token, null);
+  // Stored with its own revision, so the check against the revision the
+  // daemon last saw for this caller runs on it like on any cached claim.
+  rememberLoopbackClaim(identity, token, await loopbackClaimRevision(token));
 };
 
 export type TLoopbackDeps = {

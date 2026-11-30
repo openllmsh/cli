@@ -85,6 +85,21 @@ const verified = async (
 };
 
 /**
+ * The policy revision a loopback claim was minted under, written as the
+ * revision string `policyRevNumber` maps back to the claim's own number, so a
+ * cached claim carries a revision the check compares. Null for a claim that
+ * does not verify for this device.
+ */
+export const loopbackClaimRevision = async (
+  token: string,
+): Promise<string | null> => {
+  const claim = await verified(token, "loopback");
+  return claim === null
+    ? null
+    : claim.policy_rev.toString(16).padStart(12, "0");
+};
+
+/**
  * The account scope of `req`: `account` only when a claim valid for this
  * device, user and arrival grants `provider_account.use`; `public` otherwise
  * (no claim, a bad or expired one, a team leg, an unconfigured daemon).
@@ -108,13 +123,7 @@ export const accountScopeOf = async (req: Request): Promise<TAccountScope> => {
   // The claim must be for the policy the plan was signed under (or, off a
   // plan, the revision the daemon last saw for this caller): a narrowed key's
   // old claim is public the moment the new revision is known.
-  // A claim fetched fresh for a tool call carries no revision to compare:
-  // it was minted from the live policy moments ago.
-  const rev =
-    binding?.policyRev ??
-    (cached !== null && cached.policyRev === null
-      ? null
-      : currentPolicyRevision(identity));
+  const rev = binding?.policyRev ?? currentPolicyRevision(identity);
   if (rev !== null && claim.policy_rev !== policyRevNumber(rev)) return PUBLIC;
   return { scope: "account", claim };
 };
