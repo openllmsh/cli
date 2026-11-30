@@ -62,9 +62,10 @@ const refuse = (message: string): TArtifactRefusal => ({
   message,
 });
 
-/** A path-like key anywhere inside `value` (objects and arrays), or null. */
+/** A path-like key anywhere inside `value` (objects and arrays), or null. Past the depth cap it refuses. */
 const nestedPathKey = (value: unknown, depth = 0): string | null => {
-  if (depth > 8 || typeof value !== "object" || value === null) return null;
+  if (typeof value !== "object" || value === null) return null;
+  if (depth > 8) return "(too deeply nested)";
   if (Array.isArray(value)) {
     for (const item of value) {
       const found = nestedPathKey(item, depth + 1);
