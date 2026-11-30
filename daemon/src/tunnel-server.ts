@@ -103,6 +103,10 @@ const surfacePath = (
       return `/v1/videos/${encodeURIComponent(videoId ?? "")}`;
     case "video_content":
       return `/v1/videos/${encodeURIComponent(videoId ?? "")}/content`;
+    case "provider_tools_list":
+      return "/v1/provider-tools/list";
+    case "provider_tool_call":
+      return "/v1/provider-tools/call";
   }
 };
 
