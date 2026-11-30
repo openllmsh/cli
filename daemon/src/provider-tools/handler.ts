@@ -137,7 +137,7 @@ type TListingEntry = {
 };
 const listingCache = new Map<string, TListingEntry>();
 
-/** Test seam. */
+/** Drop every cached tool listing (daemon shutdown). */
 export const clearProviderToolListingCache = (): void => {
   listingCache.clear();
 };
