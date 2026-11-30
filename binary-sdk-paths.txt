@@ -94,6 +94,7 @@ packages/sdk/protocol/team-grant.ts
 packages/sdk/protocol/team-shareable.ts
 packages/sdk/protocol/tool-access.ts
 packages/sdk/protocol/tool-capability.ts
+packages/sdk/protocol/tool-decision.ts
 packages/sdk/protocol/tool-kinds.ts
 packages/sdk/protocol/transcription-encoding.ts
 packages/sdk/protocol/url-locality.ts
@@ -207,6 +208,7 @@ packages/sdk/wire/lib/tool-kinds/collector.ts
 packages/sdk/wire/lib/tool-kinds/decode.ts
 packages/sdk/wire/lib/tool-kinds/index.ts
 packages/sdk/wire/lib/tool-kinds/responses.ts
+packages/sdk/wire/lib/tool-kinds/strip.ts
 packages/sdk/wire/lib/tool-kinds/types.ts
 packages/sdk/wire/lib/tool-name-map.ts
 packages/sdk/wire/lib/tool-schema.ts
