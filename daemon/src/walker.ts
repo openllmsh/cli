@@ -1426,6 +1426,10 @@ export const applyDelegateModelCompat = async (
   return out;
 };
 
+/** A body served by this device's own hop with a requested `store: true` dropped. */
+const storeOmittedBody = (rawBody: unknown, wantsStore: boolean): unknown =>
+  wantsStore ? forceStoreOff(rawBody, { omit: true }).body : rawBody;
+
 const sanitizeErrorLine = (err: unknown, max: number): string => {
   const raw =
     err instanceof Error ? `${err.name}: ${err.message}` : String(err);
@@ -3744,13 +3748,14 @@ const walkPlan = async (
         }
       }
     }
-    // `store: true` is normalised to false on every hop this daemon serves
-    // itself (a subscription, local-server or local-key route never keeps a
-    // stored response, whatever the key holds): rewritten, never refused. An
-    // API-key hop is forwarded to the cloud, which normalises it against the
-    // key's own permission.
+    // `store: true` is dropped on every hop this daemon serves itself (a
+    // subscription route never keeps a stored response, whatever the key
+    // holds): the field is omitted, never refused, so no backend is newly sent
+    // it. Local-key and local-server hops are normalised the same way where
+    // they are served above. An API-key hop is forwarded to the cloud, which
+    // normalises it against the key's own permission.
     if (toolDecoding.wantsStore) {
-      const normalised = forceStoreOff(hopArgs.rawBody);
+      const normalised = forceStoreOff(hopArgs.rawBody, { omit: true });
       if (normalised.rewritten) {
         hopArgs = {
           ...hopArgs,
@@ -4310,7 +4315,7 @@ const walkPlan = async (
         hop,
         {
           surface: args.surface,
-          rawBody: args.rawBody,
+          rawBody: storeOmittedBody(args.rawBody, toolDecoding.wantsStore),
           req: args.req,
           startedAt: args.startedAt,
           endpoint: args.endpoint,
@@ -4335,7 +4340,7 @@ const walkPlan = async (
         hop,
         {
           surface: args.surface,
-          rawBody: args.rawBody,
+          rawBody: storeOmittedBody(args.rawBody, toolDecoding.wantsStore),
           req: args.req,
           startedAt: args.startedAt,
           endpoint: args.endpoint,
