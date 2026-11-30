@@ -296,6 +296,11 @@ const handleCall = async (
       },
     );
   }
+  // Already gone: an `abort` listener never fires for a signal that is
+  // aborted before it is added, so no slot is taken and no host call starts.
+  if (req.signal.aborted) {
+    return new Response(null, { status: 499 });
+  }
   const release = beginProviderToolCall();
   if (release === null) {
     return errorResponse(

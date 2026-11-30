@@ -4695,6 +4695,10 @@ const walkPlan = async (
           void heldFinal.served.response.body?.cancel().catch(() => {});
           heldFinal = null;
         }
+        if (heldLaterTerminal !== null) {
+          void heldLaterTerminal.response.body?.cancel().catch(() => {});
+          heldLaterTerminal = null;
+        }
         return commitSubscriptionServe(hop, recovered);
       }
     }
@@ -4736,6 +4740,11 @@ const walkPlan = async (
         heldLaterTerminal = null;
       }
       return commitSubscriptionServe(firstDecline.hop, served);
+    }
+    // A non-ok come-back response is discarded when a held answer is returned
+    // instead: release its upstream body (best effort).
+    if (served !== HOP_CONTINUE && served !== HOP_KIND_DECLINE) {
+      void served.response.body?.cancel().catch(() => {});
     }
     // The come-back also failed: the deferred notes join the trail, and the
     // walk reports exactly one error row for it (the dial's own when it wrote
