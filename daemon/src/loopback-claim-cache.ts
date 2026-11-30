@@ -10,14 +10,18 @@
  * Entries hold an UNVERIFIED token: `accountScopeOf` verifies it (signature,
  * audience, consumer, expiry) on every read. A change of the key's policy
  * revision drops the identity's entry (`plan-cache.observePolicyRevision`),
- * so a narrowed key loses its claim at once; otherwise revocation lag is the
- * claim's own 1 hour lifetime.
+ * so a narrowed key loses its claim at once. The provider-tool route also
+ * refreshes an entry older than `LOOPBACK_CLAIM_FRESH_MS` from the cloud with
+ * the caller's own key, so a deleted or narrowed key lags by minutes at most.
  */
 
 import { createHash } from "node:crypto";
 
 /** The paired device's identity for a caller that sent no key of its own. */
 export const PAIRED_CLAIM_IDENTITY = "team-device";
+
+/** A cached claim older than this is re-fetched before a tool call uses it. */
+export const LOOPBACK_CLAIM_FRESH_MS = 2 * 60_000;
 
 /** Bounded so a stream of distinct keys can't grow the daemon. */
 export const LOOPBACK_CLAIM_CACHE_MAX = 256;
@@ -26,6 +30,8 @@ type TEntry = {
   readonly token: string;
   /** The signed policy revision the claim was delivered with. */
   readonly policyRev: string | null;
+  /** When this daemon stored it: the freshness bound is measured from here. */
+  readonly storedAtMs: number;
 };
 
 const entries = new Map<string, TEntry>();
@@ -48,7 +54,7 @@ export const rememberLoopbackClaim = (
   }
   // Re-insert so the newest entry is the last to be evicted.
   entries.delete(identity);
-  entries.set(identity, { token, policyRev });
+  entries.set(identity, { token, policyRev, storedAtMs: Date.now() });
   while (entries.size > LOOPBACK_CLAIM_CACHE_MAX) {
     const oldest = entries.keys().next().value;
     if (oldest === undefined) break;

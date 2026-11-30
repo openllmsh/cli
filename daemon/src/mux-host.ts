@@ -66,7 +66,10 @@ import {
 
 export { teamGrantFromStreamOpen } from "./team-grant-admit";
 
-import { withTeamChannelScope } from "./team-request-context";
+import {
+  withChannelConsumer,
+  withTeamChannelScope,
+} from "./team-request-context";
 import { teamServeEnabled } from "./team-serve";
 import {
   admitMuxTunnel,
@@ -887,11 +890,14 @@ const registerChannel = (
               return;
             }
             const scope = record?.teamScope ?? null;
-            if (scope === null) {
-              handler(stream, open);
-            } else {
-              withTeamChannelScope(scope, () => handler(stream, open));
-            }
+            const role = record?.consumer ?? "browser";
+            withChannelConsumer(role, () => {
+              if (scope === null) {
+                handler(stream, open);
+              } else {
+                withTeamChannelScope(scope, () => handler(stream, open));
+              }
+            });
           },
         }
       : {}),

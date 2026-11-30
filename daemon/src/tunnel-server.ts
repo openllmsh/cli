@@ -73,7 +73,11 @@ import {
   reportTeamLegCompletion,
   reportTeamLegDispatch,
 } from "./team-leg-dispatch";
-import { currentTeamChannelScope, withTeamGrant } from "./team-request-context";
+import {
+  currentChannelConsumer,
+  currentTeamChannelScope,
+  withTeamGrant,
+} from "./team-request-context";
 import {
   beginServedTunnel,
   canServeTunnel,
@@ -508,7 +512,7 @@ export const serveProviderToolTunnel = async (
     const response = await withClaimArrival(
       {
         kind: "tunnel",
-        consumer: open.consumer === "daemon" ? "daemon" : "browser",
+        consumer: currentChannelConsumer() ?? "browser",
         claim: open.headers?.permission_claim ?? null,
       },
       () => handle(request),
@@ -834,12 +838,15 @@ export const createMuxTunnelServer =
         };
       }
       // The claim travels only in the OPEN, read here; never from a header.
+      // A team channel with no grant is still a team leg: public only.
       const response = await withClaimArrival(
-        {
-          kind: "tunnel",
-          consumer: open.consumer === "daemon" ? "daemon" : "browser",
-          claim: open.headers?.permission_claim ?? null,
-        },
+        currentTeamChannelScope() !== null
+          ? { kind: "team" }
+          : {
+              kind: "tunnel",
+              consumer: currentChannelConsumer() ?? "browser",
+              claim: open.headers?.permission_claim ?? null,
+            },
         () => dispatch(tunneledRequest(open, body, signal)),
       );
       recordTunnelRequest({

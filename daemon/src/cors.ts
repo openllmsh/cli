@@ -96,6 +96,16 @@ const allowOrigin = (req: Request): string => {
 };
 
 /**
+ * True when the request carries no browser `Origin` (a CLI, an MCP server) or
+ * one this daemon would reflect. A side-effectful route refuses the rest: CORS
+ * only hides a response, it does not stop a `no-cors` form post from running.
+ */
+export const isAllowedRequestOrigin = (req: Request): boolean => {
+  const origin = req.headers.get("origin");
+  return origin === null || allowOrigin(req) === origin;
+};
+
+/**
  * CORS response headers. `allow-headers` includes:
  *  - `authorization` — the `/v1/*` surface takes `Authorization: Bearer sk-llm-…`;
  *  - the tool-session header the chat client sends.

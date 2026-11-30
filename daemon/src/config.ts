@@ -39,8 +39,8 @@ import {
 } from "./device-access-verify";
 import { daemonApiKeyId, hasApiKey } from "./env";
 import { loadIdentityKey } from "./keypair";
-import { withoutCommandReplayContext } from "./op-context";
 import { clearLoopbackClaims } from "./loopback-claim-cache";
+import { withoutCommandReplayContext } from "./op-context";
 import { clearPlanCache, observePolicyRevision } from "./plan-cache";
 
 /**

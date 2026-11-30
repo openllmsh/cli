@@ -108,7 +108,13 @@ export const accountScopeOf = async (req: Request): Promise<TAccountScope> => {
   // The claim must be for the policy the plan was signed under (or, off a
   // plan, the revision the daemon last saw for this caller): a narrowed key's
   // old claim is public the moment the new revision is known.
-  const rev = binding?.policyRev ?? currentPolicyRevision(identity);
+  // A claim fetched fresh for a tool call carries no revision to compare:
+  // it was minted from the live policy moments ago.
+  const rev =
+    binding?.policyRev ??
+    (cached !== null && cached.policyRev === null
+      ? null
+      : currentPolicyRevision(identity));
   if (rev !== null && claim.policy_rev !== policyRevNumber(rev)) return PUBLIC;
   return { scope: "account", claim };
 };

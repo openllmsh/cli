@@ -25,9 +25,22 @@ import {
   PROVIDER_TOOL_CALL_MAX_BYTES,
   PROVIDER_TOOL_PROVIDERS,
 } from "@openllmsh/sdk/protocol";
-import { cloudUrl } from "../cloud-client";
-import { corsHeaders, isPreflight, preflightResponse } from "../cors";
+import { cloudUrl, fetchPermissionClaim } from "../cloud-client";
+import { permissionClaimAudience } from "../config";
+import {
+  corsHeaders,
+  isAllowedRequestOrigin,
+  isPreflight,
+  preflightResponse,
+} from "../cors";
 import { resolveLoopbackCallerKey } from "../credential-gate";
+import {
+  dropLoopbackClaim,
+  LOOPBACK_CLAIM_FRESH_MS,
+  loopbackClaimFor,
+  loopbackClaimIdentity,
+  rememberLoopbackClaim,
+} from "../loopback-claim-cache";
 import { accountScopeOf } from "../permission-claim";
 import { handleProviderToolsRequest, resolveProviderAccount } from "./handler";
 import { providerToolHost } from "./host-registry";
@@ -41,7 +54,41 @@ const CLOUD_PATH: Readonly<Record<string, string>> = {
 /** Cloud ceiling plus the cloud's own abort (250 s), under Bun's 255 s idle. */
 const FORWARD_TIMEOUT_MS = 255_000;
 
+/**
+ * Make sure the caller's cached claim is minutes-fresh before it is trusted:
+ * re-ask the cloud with the caller's OWN key (a deleted or narrowed key gets
+ * no claim) when the entry is missing or older than the freshness bound. A
+ * refresh that fails drops an old entry rather than serving it on trust.
+ */
+const refreshLoopbackClaim = async (
+  callerKey: string,
+  signal: AbortSignal,
+): Promise<void> => {
+  const identity = loopbackClaimIdentity(callerKey);
+  const entry = loopbackClaimFor(identity);
+  if (entry !== null && Date.now() - entry.storedAtMs < LOOPBACK_CLAIM_FRESH_MS)
+    return;
+  const audience = permissionClaimAudience();
+  if (audience === null) return;
+  const token = await fetchPermissionClaim(
+    audience,
+    callerKey,
+    signal,
+    "loopback",
+  );
+  if (token === null) {
+    dropLoopbackClaim(identity);
+    return;
+  }
+  // No revision: a claim minted this minute IS the live policy.
+  rememberLoopbackClaim(identity, token, null);
+};
+
 export type TLoopbackDeps = {
+  readonly refreshClaim: (
+    callerKey: string,
+    signal: AbortSignal,
+  ) => Promise<void>;
   readonly canServeLocally: (
     provider: TProviderToolProvider,
     account: string | undefined,
@@ -56,6 +103,7 @@ export type TLoopbackDeps = {
 };
 
 const defaultDeps: TLoopbackDeps = {
+  refreshClaim: refreshLoopbackClaim,
   canServeLocally: async (provider, account, req) =>
     providerToolHost(provider) !== null &&
     resolveProviderAccount(provider, account) !== null &&
@@ -105,6 +153,23 @@ export const handleLoopbackProviderTools = async (
   if (cloudPath === undefined || req.method !== "POST") {
     return jsonError(req, 404, "provider_tool_unavailable", "Unknown path.");
   }
+  // Browser CSRF: a `no-cors` text/plain POST needs no preflight, so the
+  // route itself requires JSON and refuses an Origin the daemon doesn't serve.
+  if (!isAllowedRequestOrigin(req)) {
+    return jsonError(req, 403, "origin_not_allowed", "Origin not allowed.");
+  }
+  if (
+    !(req.headers.get("content-type") ?? "")
+      .toLowerCase()
+      .startsWith("application/json")
+  ) {
+    return jsonError(
+      req,
+      415,
+      "invalid_request_error",
+      "content-type must be application/json.",
+    );
+  }
   const caller = resolveLoopbackCallerKey(req.headers.get("authorization"));
   if (!caller.ok) return jsonError(req, 401, "auth_error", caller.message);
 
@@ -146,6 +211,7 @@ export const handleLoopbackProviderTools = async (
     body: text,
     signal: req.signal,
   });
+  await deps.refreshClaim(caller.key, req.signal);
   const local = (
     await Promise.all(
       requested.map((p) => deps.canServeLocally(p, account, keyed)),

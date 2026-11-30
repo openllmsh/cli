@@ -57,7 +57,10 @@ import {
   serveRtcOnStream,
 } from "./mux-host";
 import { admitChannelTeamGrant } from "./team-grant-admit";
-import { withTeamChannelScope } from "./team-request-context";
+import {
+  withChannelConsumer,
+  withTeamChannelScope,
+} from "./team-request-context";
 
 /** Bound concurrent RTC sessions per daemon process. */
 const MAX_CONCURRENT_RTC = 16;
@@ -82,6 +85,7 @@ type TRtcSession = {
   readonly teamGranted: boolean;
   /** Channel-admission grant; every tunnel OPEN carries a fresh grant. */
   readonly teamGrantToken: string | null;
+  readonly consumer: "browser" | "daemon";
   readonly teamScope: {
     readonly consumer: string;
     readonly teamId: string;
@@ -203,6 +207,8 @@ export const createRtcMuxOnStream =
     readonly seedGated: boolean;
     readonly teamGranted?: boolean;
     readonly teamGrantToken?: string | null;
+    /** Relay-stamped peer role of the offer. */
+    readonly consumer?: "browser" | "daemon";
     readonly teamScope?: {
       readonly consumer: string;
       readonly teamId: string;
@@ -233,13 +239,14 @@ export const createRtcMuxOnStream =
     ) {
       return;
     }
-    if (options.teamScope === undefined || options.teamScope === null) {
-      options.handler(stream, open);
-    } else {
-      withTeamChannelScope(options.teamScope, () =>
-        options.handler(stream, open),
-      );
-    }
+    const { teamScope } = options;
+    withChannelConsumer(options.consumer ?? "browser", () => {
+      if (teamScope === undefined || teamScope === null) {
+        options.handler(stream, open);
+      } else {
+        withTeamChannelScope(teamScope, () => options.handler(stream, open));
+      }
+    });
   };
 
 /**
@@ -431,6 +438,7 @@ export const createRtcHost = (): TRtcHost => {
           seedGated: session.seedGated,
           teamGranted: session.teamGranted,
           teamGrantToken: session.teamGrantToken,
+          consumer: session.consumer,
           teamScope: session.teamScope,
           handler: streamHandler ?? serveRtcOnStream,
         }),
@@ -650,6 +658,7 @@ export const createRtcHost = (): TRtcHost => {
       seedGated,
       teamGranted,
       teamGrantToken,
+      consumer: frame.consumer === "daemon" ? "daemon" : "browser",
       teamScope,
       closed: false,
       nacked: false,

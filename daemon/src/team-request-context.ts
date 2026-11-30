@@ -46,3 +46,18 @@ export const withTeamChannelScope = <T>(
 
 export const currentTeamChannelScope = (): TTeamChannelScope | null =>
   teamChannelScopeContext.getStore() ?? null;
+
+const channelConsumerContext = new AsyncLocalStorage<"browser" | "daemon">();
+
+/**
+ * The relay-stamped peer role of the channel an OPEN arrived on. A permission
+ * claim is checked against THIS, never against the OPEN's self-declared
+ * `consumer`, so a browser channel cannot present a claim as a fleet peer.
+ */
+export const withChannelConsumer = <T>(
+  role: "browser" | "daemon",
+  run: () => T,
+): T => channelConsumerContext.run(role, run);
+
+export const currentChannelConsumer = (): "browser" | "daemon" | null =>
+  channelConsumerContext.getStore() ?? null;

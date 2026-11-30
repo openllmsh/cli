@@ -345,10 +345,11 @@ export const fetchPermissionClaim = async (
   peerKeyId: string,
   callerKey: string,
   signal?: AbortSignal,
+  consumer: TPermissionClaimRequest["consumer"] = "daemon",
 ): Promise<string | null> => {
   const request: TPermissionClaimRequest = {
     device_key_id: peerKeyId,
-    consumer: "daemon",
+    consumer,
   };
   try {
     const resp = await cloudFetch(cloudUrl("/api/daemon/permission-claim"), {
