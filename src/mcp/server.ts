@@ -16,8 +16,9 @@ import type {
 } from "@openllmsh/sdk/mcp";
 import {
   attachMarketplaceUpstreams,
+  availableProviderUpstreams,
+  beginHostUpstreams,
   beginMarketplaceLoad as beginMarketplaceLoadSdk,
-  createProviderToolsUpstreams,
   createMcpServer as createSdkMcpServer,
   LAUNCH_TIMEOUT_MS,
   OPENLLM_MEMORY_BUILTIN_ID,
@@ -188,10 +189,23 @@ export const runMcpServer = async (
   };
   const accessPromise = fetchAccess(gateway);
   // Wrapper defaults connect to the CLI stdio+HTTP dialer.
-  const { launchPromise, marketplacePromise } = beginMarketplaceLoad(
-    requested,
-    gateway,
-  );
+  // One shared composition with the browser chat: marketplace + provider tools.
+  const {
+    launchPromise,
+    marketplacePromise,
+    providerTools: providerToolsPromise,
+  } = beginHostUpstreams({
+    baseUrl: gateway.cloudOrigin,
+    apiKey: gateway.apiKey,
+    groups: requested,
+    clientVersion: CLI_VERSION,
+    connect: (servers) => connectUpstreamsWithStdio(servers),
+    providerToolsBase: async () => (await resolveGateway()).base,
+    permissions: accessPromise.then(({ permissions }) => permissions),
+    providerToolsEnabled: accessPromise.then(({ tier, permissions }) =>
+      wantsProviderTools({ requested, tier, permissions }),
+    ),
+  });
   let upstreams: readonly TUpstream[] = [];
   let marketplaceSettled = false;
   const marketplaceTask = marketplacePromise.then(
@@ -236,16 +250,12 @@ export const runMcpServer = async (
       config,
       upstreams: includedAtCreate,
     });
-    // CLI-only provider tools (claude__*, codex__*): only for a key that holds
-    // `provider_account.use`. The gateway still decides every call. Listed on
-    // connect, re-listed every 10 minutes; a change sends `list_changed`.
-    if (wantsProviderTools({ requested, tier, permissions })) {
-      const providerTools = createProviderToolsUpstreams({
-        base: async () => (await resolveGateway()).base,
-        apiKey: config.apiKey,
-      });
+    // Provider tools (claude__*, codex__*) when the key may use them: listed
+    // on connect, re-listed every 10 minutes; a change sends `list_changed`.
+    const providerTools = await providerToolsPromise;
+    if (providerTools !== undefined) {
       const refresh = startProviderToolsRefresh(providerTools, () => {
-        syncUpstreams(server, providerTools.upstreams);
+        syncUpstreams(server, availableProviderUpstreams(providerTools));
       });
       process.once("exit", refresh.stop);
       process.stdin.once("end", refresh.stop);
