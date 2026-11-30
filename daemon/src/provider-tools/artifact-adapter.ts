@@ -27,6 +27,7 @@ import { daemonTempDir } from "../sandbox/working-set/base";
  * paths, directories and file maps, which would read THIS machine.
  */
 const ARTIFACT_ARGUMENTS: ReadonlySet<string> = new Set([
+  "action",
   "content",
   "filename",
   "title",
@@ -115,7 +116,50 @@ export const artifactRefusal = (
   if (typeof args.content !== "string") {
     return refuse('Send the page as "content", a string.');
   }
+  // A page is only ever published here; list/read/delete/pin act on the
+  // owner's other artifacts and take no `content`.
+  if (args.action !== undefined && args.action !== "publish") {
+    return refuse('"action" must be "publish" when given.');
+  }
   return null;
+};
+
+/**
+ * The input schema `list` advertises for `Artifact`: the host's own, with the
+ * local `file_path` replaced by the `content` + `filename` this adapter takes.
+ * Every other real field stays; path-like fields are not offered.
+ */
+export const artifactInputSchema = (
+  schema: Record<string, unknown>,
+): Record<string, unknown> => {
+  const properties =
+    typeof schema.properties === "object" &&
+    schema.properties !== null &&
+    !Array.isArray(schema.properties)
+      ? (schema.properties as Record<string, unknown>)
+      : {};
+  const kept = Object.fromEntries(
+    Object.entries(properties).filter(([key]) => ARTIFACT_ARGUMENTS.has(key)),
+  );
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter(
+        (key): key is string => typeof key === "string" && key in kept,
+      )
+    : [];
+  return {
+    ...schema,
+    type: "object",
+    properties: {
+      ...kept,
+      content: { type: "string", description: "The page, as HTML." },
+      filename: {
+        type: "string",
+        description: "A bare file name for the page, e.g. page.html.",
+      },
+    },
+    required: [...new Set([...required, "content"])],
+    additionalProperties: false,
+  };
 };
 
 /** A bare file name: a base name with a safe charset, else the default. */
@@ -179,7 +223,7 @@ export const withArtifactFile = async <T>(
   try {
     const file = join(dir, safeFileName(filename));
     writeFileSync(file, content, { mode: 0o600 });
-    return await run({ ...rest, file_path: file });
+    return await run({ action: "publish", ...rest, file_path: file });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

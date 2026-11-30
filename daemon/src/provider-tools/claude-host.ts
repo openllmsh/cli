@@ -19,7 +19,11 @@ import type {
 import { claudeProviderToolKind } from "@openllmsh/sdk/protocol";
 import { cliBin, cliEnv } from "../cli-paths";
 import { cliVersion } from "../delegation/spawn";
-import { artifactRefusal, withArtifactFile } from "./artifact-adapter";
+import {
+  artifactInputSchema,
+  artifactRefusal,
+  withArtifactFile,
+} from "./artifact-adapter";
 import type { ClaudeMcpServeSession } from "./claude-mcp-serve";
 import { claudeMcpServeSession } from "./claude-mcp-serve";
 import { isRecord } from "./is-record";
@@ -76,8 +80,12 @@ export const createClaudeToolHost = (
             ? { description: tool.description }
             : {}),
           input_schema: isRecord(tool.inputSchema)
-            ? tool.inputSchema
-            : { type: "object" },
+            ? name === "Artifact"
+              ? artifactInputSchema(tool.inputSchema)
+              : tool.inputSchema
+            : name === "Artifact"
+              ? artifactInputSchema({})
+              : { type: "object" },
           kind,
         });
       }
