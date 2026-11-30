@@ -1,0 +1,373 @@
+/**
+ * The daemon's provider-tool handler (issue #1120 §4, step 6): the one
+ * implementation behind both arrivals, the tunnel (`tunnel-server.ts`, a
+ * `provider_tool_call` / `provider_tools_list` OPEN) and loopback
+ * (`/v1/provider-tools/*` in `main.ts`).
+ *
+ * It decides nothing about the key: the cloud did, and the permission claim
+ * (`accountScopeOf`) is the proof. A request with no valid account claim is
+ * refused `tool_not_allowed`. Then: strict body, a known host, the account
+ * (by hash; absent is the current one), the catalog deny list
+ * (`tool_denied`, even for a tool named directly), a slot of the provider-tool
+ * capacity, and the call itself, answered as SSE with a `: keepalive` every
+ * 15 s and exactly one `result` or `error` event.
+ */
+
+import type {
+  TProviderToolAccount,
+  TProviderToolCallErrorEvent,
+  TProviderToolCallResult,
+  TProviderToolDescriptor,
+  TProviderToolErrorCode,
+  TProviderToolHost,
+  TProviderToolProvider,
+} from "@openllmsh/sdk/protocol";
+import {
+  isProviderToolDenied,
+  PROVIDER_TOOL_CALL_MAX_BYTES,
+  PROVIDER_TOOL_DAEMON_CEILING_MS,
+  PROVIDER_TOOL_KEEPALIVE_MS,
+  PROVIDER_TOOL_SSE_KEEPALIVE,
+  ProviderToolCallRequest,
+  ProviderToolsListRequest,
+  providerToolErrorStatus,
+} from "@openllmsh/sdk/protocol";
+import { Schema as S } from "effect";
+import { readRoster } from "../account-roster";
+import type { TCliProvider } from "../cli-paths";
+import { DEFAULT_ACCOUNT_INDEX } from "../cli-paths";
+import { logWarn, safeDiagnosticMessage } from "../logger";
+import { accountScopeOf } from "../permission-claim";
+import { beginProviderToolCall } from "./capacity";
+import { providerToolHost } from "./host-registry";
+
+/** The internal header the tunnel sets from the OPEN's `provider_account`. */
+export const PROVIDER_ACCOUNT_REQUEST_HEADER = "x-openllm-provider-account";
+
+const CLI_PROVIDER: Readonly<Record<TProviderToolProvider, TCliProvider>> = {
+  claude: "claude_code",
+  codex: "chatgpt",
+};
+
+const decodeCall = S.decodeUnknownResult(ProviderToolCallRequest);
+const decodeList = S.decodeUnknownResult(ProviderToolsListRequest);
+const STRICT = { onExcessProperty: "error" } as const;
+
+export type TProviderToolsDeps = {
+  readonly hostFor: (
+    provider: TProviderToolProvider,
+  ) => TProviderToolHost | null;
+  readonly isAccountScope: (req: Request) => Promise<boolean>;
+  readonly keepaliveMs: number;
+  readonly ceilingMs: number;
+  readonly listingTtlMs: number;
+};
+
+const defaultDeps: TProviderToolsDeps = {
+  hostFor: providerToolHost,
+  isAccountScope: async (req) =>
+    (await accountScopeOf(req)).scope === "account",
+  keepaliveMs: PROVIDER_TOOL_KEEPALIVE_MS,
+  ceilingMs: PROVIDER_TOOL_DAEMON_CEILING_MS,
+  listingTtlMs: 10 * 60_000,
+};
+
+const errorResponse = (
+  code: TProviderToolErrorCode,
+  message: string,
+): Response =>
+  new Response(JSON.stringify({ error: { message, type: code } }), {
+    status: providerToolErrorStatus(code),
+    headers: { "content-type": "application/json" },
+  });
+
+const encoder = new TextEncoder();
+
+const sseEvent = (event: "result" | "error", data: unknown): Uint8Array =>
+  encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+/** The device-local account for `hash` (absent: the current one), or null. */
+export const resolveProviderAccount = (
+  provider: TProviderToolProvider,
+  hash: string | undefined,
+): TProviderToolAccount | null => {
+  const roster = readRoster(CLI_PROVIDER[provider]);
+  if (hash === undefined) {
+    const index = roster.pinned_index ?? DEFAULT_ACCOUNT_INDEX;
+    const row = roster.accounts.find((a) => a.index === index);
+    return { index, hash: row?.account_hash ?? null };
+  }
+  const row = roster.accounts.find((a) => a.account_hash === hash);
+  return row === undefined ? null : { index: row.index, hash };
+};
+
+/** Read the body up to `max` bytes; null when larger. */
+const boundedText = async (
+  req: Request,
+  max: number,
+): Promise<string | null> => {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > max) return null;
+  if (req.body === null) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const joined = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(joined);
+};
+
+type TListingEntry = {
+  readonly at: number;
+  readonly tools: ReadonlyArray<TProviderToolDescriptor>;
+};
+const listingCache = new Map<string, TListingEntry>();
+
+/** Test seam. */
+export const clearProviderToolListingCache = (): void => {
+  listingCache.clear();
+};
+
+const listingKey = async (
+  host: TProviderToolHost,
+  account: TProviderToolAccount,
+): Promise<string> =>
+  `${host.provider}:${account.index}:${(await host.cliVersion?.(account)) ?? ""}`;
+
+const handleList = async (
+  req: Request,
+  deps: TProviderToolsDeps,
+): Promise<Response> => {
+  const text = await boundedText(req, PROVIDER_TOOL_CALL_MAX_BYTES);
+  if (text === null)
+    return errorResponse("provider_tool_unavailable", "Too large.");
+  let json: unknown;
+  try {
+    json = text.length === 0 ? {} : JSON.parse(text);
+  } catch {
+    return errorResponse("provider_tool_unavailable", "The body is not JSON.");
+  }
+  const parsed = decodeList(json, STRICT);
+  if (parsed._tag !== "Success" || parsed.success.provider === undefined) {
+    return errorResponse(
+      "provider_tool_unavailable",
+      "Expected { provider, account? } and nothing else.",
+    );
+  }
+  const { provider } = parsed.success;
+  const host = deps.hostFor(provider);
+  if (host === null) {
+    return errorResponse("provider_tool_unavailable", "No tool host here.");
+  }
+  const account = resolveProviderAccount(
+    provider,
+    parsed.success.account ??
+      req.headers.get(PROVIDER_ACCOUNT_REQUEST_HEADER) ??
+      undefined,
+  );
+  if (account === null) {
+    return errorResponse(
+      "account_not_found",
+      "That account is not signed in here.",
+    );
+  }
+  const signal = AbortSignal.any([
+    req.signal,
+    AbortSignal.timeout(deps.ceilingMs),
+  ]);
+  try {
+    const key = await listingKey(host, account);
+    const cached = listingCache.get(key);
+    let tools: ReadonlyArray<TProviderToolDescriptor>;
+    if (cached !== undefined && Date.now() - cached.at < deps.listingTtlMs) {
+      tools = cached.tools;
+    } else {
+      const listed = await host.list(account, {
+        signal,
+        timeoutMs: deps.ceilingMs,
+      });
+      tools = listed.filter((t) => !isProviderToolDenied(provider, t.name));
+      listingCache.set(key, { at: Date.now(), tools });
+    }
+    return new Response(JSON.stringify({ provider, status: "ok", tools }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  } catch (error) {
+    logWarn(
+      "provider-tools",
+      safeDiagnosticMessage`provider tool listing failed`,
+      {
+        provider,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
+    return errorResponse("provider_tool_unavailable", "The listing failed.");
+  }
+};
+
+const handleCall = async (
+  req: Request,
+  deps: TProviderToolsDeps,
+): Promise<Response> => {
+  const text = await boundedText(req, PROVIDER_TOOL_CALL_MAX_BYTES);
+  if (text === null) {
+    return errorResponse(
+      "provider_tool_unavailable",
+      "The call is larger than 2 MiB.",
+    );
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return errorResponse("provider_tool_unavailable", "The body is not JSON.");
+  }
+  const parsed = decodeCall(json, STRICT);
+  if (parsed._tag !== "Success") {
+    return errorResponse(
+      "provider_tool_unavailable",
+      "Expected { provider, tool, arguments, account? } and nothing else.",
+    );
+  }
+  const call = parsed.success;
+  // The deny list binds a tool named directly, not only a listed one.
+  if (isProviderToolDenied(call.provider, call.tool)) {
+    return errorResponse("tool_denied", "This tool is never offered remotely.");
+  }
+  const host = deps.hostFor(call.provider);
+  if (host === null) {
+    return errorResponse("provider_tool_unavailable", "No tool host here.");
+  }
+  const account = resolveProviderAccount(
+    call.provider,
+    call.account ??
+      req.headers.get(PROVIDER_ACCOUNT_REQUEST_HEADER) ??
+      undefined,
+  );
+  if (account === null) {
+    return errorResponse(
+      "account_not_found",
+      "That account is not signed in here.",
+    );
+  }
+  const release = beginProviderToolCall();
+  if (release === null) {
+    return errorResponse(
+      "provider_tool_busy",
+      "Too many provider tool calls are running.",
+    );
+  }
+  const timeout = AbortSignal.timeout(deps.ceilingMs);
+  const signal = AbortSignal.any([req.signal, timeout]);
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const stop = (): void => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    release();
+  };
+  const body = new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      let closed = false;
+      const finish = (chunk: Uint8Array | null): void => {
+        if (closed) return;
+        closed = true;
+        stop();
+        try {
+          if (chunk !== null) controller.enqueue(chunk);
+          controller.close();
+        } catch {
+          // The consumer already went away.
+        }
+      };
+      controller.enqueue(encoder.encode(PROVIDER_TOOL_SSE_KEEPALIVE));
+      timer = setInterval(() => {
+        if (!closed)
+          controller.enqueue(encoder.encode(PROVIDER_TOOL_SSE_KEEPALIVE));
+      }, deps.keepaliveMs);
+      host
+        .call(account, call.tool, call.arguments, {
+          signal,
+          timeoutMs: deps.ceilingMs,
+        })
+        .then((result: TProviderToolCallResult) =>
+          finish(sseEvent("result", result)),
+        )
+        .catch((error: unknown) => {
+          const event: TProviderToolCallErrorEvent = timeout.aborted
+            ? {
+                code: "provider_tool_timeout",
+                message: "The provider tool did not finish in time.",
+              }
+            : {
+                code: "provider_tool_unavailable",
+                message: "The provider tool failed.",
+              };
+          if (!signal.aborted || timeout.aborted) {
+            logWarn(
+              "provider-tools",
+              safeDiagnosticMessage`provider tool call failed`,
+              {
+                provider: call.provider,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+          }
+          finish(sseEvent("error", event));
+        });
+      signal.addEventListener("abort", () => finish(null), { once: true });
+    },
+    cancel: () => stop(),
+  });
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+    },
+  });
+};
+
+/**
+ * Serve `POST /v1/provider-tools/{list,call}` for an already-arrived request.
+ * The claim decides access: nothing here reads a header a caller can set.
+ */
+export const handleProviderToolsRequest = async (
+  req: Request,
+  deps: TProviderToolsDeps = defaultDeps,
+): Promise<Response> => {
+  const path = new URL(req.url).pathname;
+  if (req.method !== "POST") {
+    return errorResponse("provider_tool_unavailable", "POST only.");
+  }
+  if (!(await deps.isAccountScope(req))) {
+    return errorResponse(
+      "tool_not_allowed",
+      "This request carries no provider-account permission.",
+    );
+  }
+  if (path === "/v1/provider-tools/list") return handleList(req, deps);
+  if (path === "/v1/provider-tools/call") return handleCall(req, deps);
+  return errorResponse(
+    "provider_tool_unavailable",
+    "Unknown provider-tool path.",
+  );
+};
+
+export const withProviderToolsDeps = (
+  overrides: Partial<TProviderToolsDeps>,
+): TProviderToolsDeps => ({ ...defaultDeps, ...overrides });

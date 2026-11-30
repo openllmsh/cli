@@ -74,6 +74,7 @@ packages/sdk/protocol/plan-surface.ts
 packages/sdk/protocol/provider-models.ts
 packages/sdk/protocol/provider-status.ts
 packages/sdk/protocol/provider-tier.ts
+packages/sdk/protocol/provider-tool-catalog.ts
 packages/sdk/protocol/provider-tools.ts
 packages/sdk/protocol/provider-usage.ts
 packages/sdk/protocol/providers.ts
