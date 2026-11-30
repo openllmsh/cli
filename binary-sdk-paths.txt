@@ -93,6 +93,7 @@ packages/sdk/protocol/subscription-provider.ts
 packages/sdk/protocol/team-grant.ts
 packages/sdk/protocol/team-shareable.ts
 packages/sdk/protocol/tool-access.ts
+packages/sdk/protocol/tool-capability.ts
 packages/sdk/protocol/tool-kinds.ts
 packages/sdk/protocol/transcription-encoding.ts
 packages/sdk/protocol/url-locality.ts

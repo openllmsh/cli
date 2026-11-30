@@ -8,11 +8,14 @@
  */
 
 import type {
+  TToolCapability,
+  TToolHitKind,
   TToolKind,
   TVariantAdapter,
   TVariantAdapterId,
   TVariantToolKinds,
 } from "@openllmsh/sdk/protocol";
+import { toolCapabilityOf } from "@openllmsh/sdk/protocol";
 import { claudeHandrolledAdapter } from "@openllmsh/sdk/wire/providers/anthropic/adapter";
 import { chatgptHandrolledAdapter } from "@openllmsh/sdk/wire/providers/chatgpt/adapter";
 import { grokHandrolledAdapter } from "@openllmsh/sdk/wire/providers/grok/adapter";
@@ -65,3 +68,18 @@ export const variantServesKind = (
   variant: TExecutionVariant,
   kind: TToolKind,
 ): boolean => kind in toolKindsFor(provider, variant);
+
+/**
+ * What the (provider, variant) route can run of the declared `kinds`
+ * (`served` / `ignored` / `unsupported`). A pair with no adapter serves
+ * nothing, so every kind is unsupported.
+ */
+export const toolCapabilityFor = (
+  provider: string,
+  variant: TExecutionVariant,
+  kinds: ReadonlyArray<TToolHitKind>,
+): TToolCapability =>
+  toolCapabilityOf(
+    variantAdapterFor(provider, variant) ?? { kinds: {} },
+    kinds,
+  );
