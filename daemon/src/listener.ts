@@ -13,7 +13,6 @@
  * have already passed their transport's authorization.
  */
 
-import { createHash } from "node:crypto";
 import type { TContextOverflowStrategy } from "@openllmsh/sdk/protocol";
 import {
   AnthropicCountTokensRequest,
@@ -72,6 +71,10 @@ import { withHopOutputLimits } from "./hop-output-limits";
 import { runImageEditWalker, runImageWalker } from "./image-walker";
 import { isLocalServerSlug } from "./local-servers";
 import { logWarn, safeDiagnosticMessage } from "./logger";
+import {
+  loopbackClaimIdentity,
+  rememberLoopbackClaim,
+} from "./loopback-claim-cache";
 import {
   buildMediaDefaultRequest,
   localChatAliasMediaRefusal,
@@ -509,10 +512,7 @@ const handleInferenceIn = async (
   // would collide with a chat alias literally named `image:grok`.
   // A request origin tunneled with a hop grant is bound to one cap
   // reservation: its plan is never read from or written to the shared cache.
-  const callerIdentity =
-    callerKey === undefined
-      ? "team-device"
-      : createHash("sha256").update(callerKey).digest("hex");
+  const callerIdentity = loopbackClaimIdentity(callerKey);
   const planCacheKey =
     explicitAlias === null || hopGrant !== null || isResponsesCompact
       ? null
@@ -899,6 +899,7 @@ const handleInferenceIn = async (
         sigParam = outcome.tuple.sigParam;
         planRev = outcome.tuple.policyRev;
         planClaim = outcome.tuple.permissionClaim ?? null;
+        rememberLoopbackClaim(callerIdentity, planClaim, planRev);
         return null;
       }
       if (isResponsesCompact) {
@@ -1077,6 +1078,7 @@ const handleInferenceIn = async (
     sigParam = fetched.sig;
     planRev = fetched.policy_rev ?? null;
     planClaim = fetched.permission_claim ?? null;
+    rememberLoopbackClaim(callerIdentity, planClaim, planRev);
   }
 
   // Mux GET video retrieve/content has no body and no model. Decode the
@@ -1175,6 +1177,7 @@ const handleInferenceIn = async (
     sigParam = fetched.sig;
     planRev = fetched.policy_rev ?? null;
     planClaim = fetched.permission_claim ?? null;
+    rememberLoopbackClaim(callerIdentity, planClaim, planRev);
     const hops = parsePlan(planParam);
     const coversJob = hops.some((id) => id === payload.m);
     if (!coversJob) {
