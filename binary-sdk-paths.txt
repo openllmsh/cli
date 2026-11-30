@@ -69,6 +69,7 @@ packages/sdk/protocol/model-match.ts
 packages/sdk/protocol/model-settings.ts
 packages/sdk/protocol/models.ts
 packages/sdk/protocol/mux.ts
+packages/sdk/protocol/permission-claim.ts
 packages/sdk/protocol/plan-surface.ts
 packages/sdk/protocol/provider-models.ts
 packages/sdk/protocol/provider-status.ts
