@@ -235,8 +235,13 @@ export class ClaudeMcpServeSession {
       if (this.child === child) {
         this.child = null;
         this.ready = null;
-        this.failPending(new Error("claude mcp serve exited"));
-        void child.terminate().catch(() => {});
+        // What an abandoned call holds is released only once the child is
+        // confirmed gone, as in `stop()`.
+        this.failPending(new Error("claude mcp serve exited"), false);
+        void child
+          .terminate()
+          .catch(() => {})
+          .then(() => this.settleAbandoned());
       }
     }
   }

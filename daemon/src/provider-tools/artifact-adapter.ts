@@ -49,13 +49,21 @@ const ARTIFACT_ARGUMENTS: ReadonlySet<string> = new Set([
 
 /**
  * The actions a caller may run. `publish` sends the page as `content`; `read`
- * and `list` take none. `read` is what lets a later publish to the same URL
- * through: the host refuses to update an artifact its session has not read
- * since the version it last saw. Destructive or account-wide actions
- * (`delete`, `pin`, `unpin`) stay local-only.
+ * and `list` take none. Under `claude mcp serve` a read never counts as
+ * viewing, so an update to an existing `url` goes through only with the
+ * caller's explicit `force`, which replaces the live version. Destructive or
+ * account-wide actions (`delete`, `pin`, `unpin`) stay local-only.
  */
 const ARTIFACT_ACTIONS = ["publish", "read", "list"] as const;
 const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
+
+/** What the host's `read` takes (Claude Code 2.1.333 refuses anything else). */
+const READ_ARGUMENTS: ReadonlySet<string> = new Set([
+  "action",
+  "url",
+  "prompt",
+  "page",
+]);
 
 /** Key names that would carry a caller-chosen path, wherever they nest. */
 const PATH_KEYS: ReadonlySet<string> = new Set([
@@ -184,7 +192,7 @@ export const artifactInputSchema = (
         type: "string",
         enum: [...ARTIFACT_ACTIONS],
         description:
-          "publish (the default) sends the page as content; read and list take none. Read an artifact before publishing an update to its url.",
+          "publish (the default) sends the page as content; read and list take none. Updating an existing url needs force: true, which replaces its live version: read it first and check the version is the one your content builds on.",
       },
       content: {
         type: "string",
@@ -348,7 +356,11 @@ export const withArtifactRead = async <T>(
   args: Record<string, unknown>,
   run: (adapted: Record<string, unknown>) => Promise<T>,
 ): Promise<{ readonly result: T; readonly page: string | null }> => {
-  const result = await run(args);
+  const result = await run(
+    Object.fromEntries(
+      Object.entries(args).filter(([key]) => READ_ARGUMENTS.has(key)),
+    ),
+  );
   return { result, page: savedPageOf(result) };
 };
 

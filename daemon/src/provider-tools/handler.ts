@@ -225,6 +225,12 @@ const handleList = async (
       // hold the listing open forever.
       const listed = await new Promise<ReadonlyArray<TProviderToolDescriptor>>(
         (resolve, reject) => {
+          // The cache-key lookup may already have outlived the ceiling: an
+          // abort that happened before the listener is added never fires it.
+          if (signal.aborted) {
+            reject(new Error("The listing was aborted."));
+            return;
+          }
           signal.addEventListener(
             "abort",
             () => reject(new Error("The listing was aborted.")),
