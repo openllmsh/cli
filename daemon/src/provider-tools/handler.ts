@@ -232,7 +232,13 @@ const handleList = async (
     }
     const accounts = signedInAccountHashes(provider);
     return new Response(
-      JSON.stringify({ provider, status: "ok", tools, accounts }),
+      JSON.stringify({
+        provider,
+        status: "ok",
+        tools,
+        accounts,
+        account: account.hash,
+      }),
       {
         status: 200,
         headers: { "content-type": "application/json" },
