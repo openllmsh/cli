@@ -492,28 +492,17 @@ const statusFailure = (slug: string): TDaemonProviderConnection => {
   };
 };
 
-/**
- * Clock + scheduler behind the per-slug status deadlines (owner and observer).
- * Production uses {@link defaultDeadlineTimebase}; tests drive it with
- * {@link setStatusTimebase} instead of patching `globalThis.setTimeout`, which
- * would also capture every other timer in a shared test worker.
- */
-let statusTimebase: TDeadlineTimebase = defaultDeadlineTimebase;
-
-export const setStatusTimebase = (timebase?: TDeadlineTimebase): void => {
-  statusTimebase = timebase ?? defaultDeadlineTimebase;
-};
-
 const awaitProducer = async (
   slug: string,
   producer: Promise<TDaemonProviderConnection>,
   markAbandoned: () => void,
   ownerBudget?: TDeadlineBudget,
   joined = false,
+  timebase: TDeadlineTimebase = defaultDeadlineTimebase,
 ): Promise<TDaemonProviderConnection> => {
   const observerBudget =
     ownerBudget ??
-    createDeadlineBudget(DELEGATE_STATUS_TIMEOUT_MS, undefined, statusTimebase);
+    createDeadlineBudget(DELEGATE_STATUS_TIMEOUT_MS, undefined, timebase);
   const observerStartedWall = Date.now();
   const timerArmedAtMs = performance.now();
   const observerDelayMs = observerBudget.remainingMs();
@@ -562,6 +551,8 @@ const awaitProducer = async (
 type TBoundedDelegateStatusOptions = {
   readonly force?: boolean;
   readonly reuseSettled?: boolean;
+  /** Clock + scheduler for the owner and observer deadlines. */
+  readonly timebase?: TDeadlineTimebase;
 };
 
 const overlayUnknownObservation = (slug: string): TDaemonProviderConnection => {
@@ -583,6 +574,7 @@ const boundedDelegateStatus = async (
   options?: TBoundedDelegateStatusOptions,
 ): Promise<TDaemonProviderConnection> => {
   const parentTick = opTickContext.getStore();
+  const timebase = options?.timebase ?? defaultDeadlineTimebase;
   const run = async (): Promise<TDaemonProviderConnection> => {
     if (providerAuthOwned(slug)) {
       return overlayUnknownObservation(slug);
@@ -592,7 +584,14 @@ const boundedDelegateStatus = async (
       existing !== undefined &&
       (options?.reuseSettled === true || !existing.settled)
     ) {
-      return awaitProducer(slug, existing.promise, () => {}, undefined, true);
+      return awaitProducer(
+        slug,
+        existing.promise,
+        () => {},
+        undefined,
+        true,
+        timebase,
+      );
     }
     if (probeBackoffBlocks(slug, options?.force === true)) {
       return overlayUnknownObservation(slug);
@@ -600,7 +599,7 @@ const boundedDelegateStatus = async (
     const ownerBudget = createDeadlineBudget(
       DELEGATE_STATUS_TIMEOUT_MS,
       undefined,
-      statusTimebase,
+      timebase,
     );
     let abandoned = false;
     const producer: Promise<TDaemonProviderConnection> = status(
@@ -761,6 +760,12 @@ export type TComputeStatusFreshOptions = {
    * Demand-driven and dirty ticks omit this.
    */
   readonly skipProviderProbes?: boolean;
+  /**
+   * Clock + scheduler behind the per-slug status deadlines. Production uses
+   * the default timebase; tests drive deadlines deterministically through it
+   * instead of patching `globalThis.setTimeout` for the whole worker.
+   */
+  readonly timebase?: TDeadlineTimebase;
 };
 
 /**
@@ -836,7 +841,13 @@ const probeProviderAccount = async (
     const raw = await boundedDelegateStatus(
       d.slug,
       (signal) => d.status(signal),
-      { force, reuseSettled: options?.reuseSettledSlugProbes === true },
+      {
+        force,
+        reuseSettled: options?.reuseSettledSlugProbes === true,
+        ...(options?.timebase === undefined
+          ? {}
+          : { timebase: options.timebase }),
+      },
     );
     const conn = applyAuthLiteral(d.slug, raw);
     rememberConnection(d.slug, raw, conn);
@@ -1023,7 +1034,9 @@ export const computeStatusFresh = (
   });
 };
 
-export const computeStatus = async (): Promise<TDaemonStatus> => {
+export const computeStatus = async (
+  options?: Pick<TComputeStatusFreshOptions, "timebase">,
+): Promise<TDaemonStatus> => {
   const state = daemonStatusState();
   const generation = authGeneration();
   // Drop a pre-invalidate flight so a long-poll that samples generation after
@@ -1033,7 +1046,7 @@ export const computeStatus = async (): Promise<TDaemonStatus> => {
     state.inFlightStatusGeneration !== generation
   ) {
     const flightGeneration = generation;
-    const flight = computeStatusFresh().finally(() => {
+    const flight = computeStatusFresh(options).finally(() => {
       if (state.inFlightStatus === flight) {
         state.inFlightStatus = null;
         state.inFlightStatusGeneration = null;
