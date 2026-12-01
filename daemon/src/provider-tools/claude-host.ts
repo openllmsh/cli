@@ -51,8 +51,14 @@ const LISTING_REFRESH_MS = 30_000;
 const NOT_AVAILABLE_ARTIFACT =
   '"Artifact" is not available here. It needs a claude.ai subscription login (Pro, Max, Team or Enterprise) with artifacts enabled for the account; API-key, cloud-provider and zero-data-retention sessions cannot publish.';
 
-const STALE_ARTIFACT_MESSAGE = (url: string): string =>
-  `The artifact ${url} changed since it was last read here, and it could not be refreshed automatically. Read it (action "read") and publish again.`;
+/**
+ * Under `claude mcp serve` a read never counts as viewing (live, Claude Code
+ * 2.1.333: read then publish in one session is still refused), so an update to
+ * an existing url goes through only with `force`. The caller reads first,
+ * checks the version is the one it built on, then publishes with force.
+ */
+const STALE_ARTIFACT_HINT =
+  'To update it from here: read it (action "read"), check its version is the one your content is built on, then publish again with "force": true. Force replaces that version.';
 
 const errorText = (text: string): TProviderToolCallResult => ({
   content: [{ type: "text", text }],
@@ -183,24 +189,16 @@ export const createClaudeToolHost = (
               content: [...scrubbed.content, { type: "text", text: page }],
             };
       }
-      let result = await publish();
-      const url = args.url;
-      if (
-        typeof url === "string" &&
-        (args.action ?? "publish") === "publish" &&
-        isStaleArtifactRefusal(result)
-      ) {
-        // The session never read (or lost, with its retired child) the latest
-        // version: read it on this child, then publish once more. The caller's
-        // own request is to publish this content to this url; never `force`.
-        const refreshed = await read({ action: "read", url });
-        if (refreshed.result.isError === true) {
-          return errorText(STALE_ARTIFACT_MESSAGE(url));
-        }
-        result = await publish();
-        if (isStaleArtifactRefusal(result)) {
-          return errorText(STALE_ARTIFACT_MESSAGE(url));
-        }
+      const result = await publish();
+      if (typeof args.url === "string" && isStaleArtifactRefusal(result)) {
+        const scrubbed = scrubArtifactResult(result);
+        return {
+          ...scrubbed,
+          content: [
+            ...scrubbed.content,
+            { type: "text", text: STALE_ARTIFACT_HINT },
+          ],
+        };
       }
       return scrubArtifactResult(result);
     },

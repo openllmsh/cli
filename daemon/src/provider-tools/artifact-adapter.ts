@@ -41,6 +41,7 @@ const ARTIFACT_ARGUMENTS: ReadonlySet<string> = new Set([
   "pin",
   "prompt",
   "page",
+  "force",
   "limit",
   "scope",
   "page_token",
@@ -137,6 +138,9 @@ export const artifactRefusal = (
     !(ARTIFACT_ACTIONS as readonly string[]).includes(action)
   ) {
     return refuse(`"action" must be one of ${ARTIFACT_ACTIONS.join(", ")}.`);
+  }
+  if (args.force !== undefined && typeof args.force !== "boolean") {
+    return refuse('"force" must be true or false.');
   }
   if (READ_ONLY_ACTIONS.has(action)) {
     return args.content === undefined
