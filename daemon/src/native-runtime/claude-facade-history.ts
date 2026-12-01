@@ -11,7 +11,10 @@ import type {
   TClaudeAnthropicMessage,
   TClaudeToolNameMap,
 } from "./claude-tool-capture";
-import { anthropicMessagesFromHistoryTurns } from "./claude-tool-capture";
+import {
+  anthropicMessagesFromHistoryTurns,
+  buildClaudeToolNameMap,
+} from "./claude-tool-capture";
 
 // Versioned, request-carried native history, analogous to Hermes's native
 // assistant carrier. Signed blocks are replayed only with the same visible
@@ -186,9 +189,18 @@ const assistantMessages = (
       );
     const native = carrier.messages.map(nativeMessageOf);
     // The carrier is untrusted client data: verify its own native projection,
-    // not merely the projection it claims to have preserved.
+    // not merely the projection it claims to have preserved. Its tool names
+    // resolve through the names it claims (registered the same way), not the
+    // tools this request happens to declare: an agent's tool set changes
+    // between turns, and a call to a tool no longer listed is still history.
     const rebuilt = recordOf(
-      claudeNativeAssistantCarrier(native, model, nameMap),
+      claudeNativeAssistantCarrier(
+        native,
+        model,
+        buildClaudeToolNameMap(
+          projection.toolCalls.map((call) => ({ name: call.name })),
+        ),
+      ),
     );
     if (!equalJson(rebuilt?.projection, carrier.projection))
       throw new Error("native assistant carrier projection mismatch");
