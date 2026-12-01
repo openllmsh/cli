@@ -41,6 +41,7 @@ import type { TSupervisedChild } from "../child-supervisor";
 import { superviseSpawn } from "../child-supervisor";
 import { spawnCwd } from "../delegation/util";
 import { logError, logWarn, safeDiagnosticMessage } from "../logger";
+import { ProviderToolUnavailableError } from "../provider-tools/unavailable-error";
 import { sandboxSpawnArgs } from "../sandbox/exec";
 import { daemonTempDir } from "../sandbox/working-set";
 import { DAEMON_VERSION } from "../version";
@@ -86,7 +87,7 @@ const OVERLOAD_RETRY_BASE_MS = [150, 300, 600] as const;
 const MAX_STATUS_PAGES = 10;
 
 /** The Codex CLI itself is too old to serve a tool method. */
-export class CodexOutdatedError extends Error {
+export class CodexOutdatedError extends ProviderToolUnavailableError {
   constructor(method: string) {
     super(
       `Update the Codex CLI: this version does not support ${method} (connector tools need a newer Codex).`,

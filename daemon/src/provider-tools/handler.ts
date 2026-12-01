@@ -41,6 +41,7 @@ import { logWarn, safeDiagnosticMessage } from "../logger";
 import { accountScopeOf } from "../permission-claim";
 import { beginProviderToolCall } from "./capacity";
 import { providerToolHost } from "./host-registry";
+import { ProviderToolUnavailableError } from "./unavailable-error";
 
 /** The internal header the tunnel sets from the OPEN's `provider_account`. */
 export const PROVIDER_ACCOUNT_REQUEST_HEADER = "x-openllm-provider-account";
@@ -278,7 +279,12 @@ const handleList = async (
         "The listing did not finish in time.",
       );
     }
-    return errorResponse("provider_tool_unavailable", "The listing failed.");
+    return errorResponse(
+      "provider_tool_unavailable",
+      error instanceof ProviderToolUnavailableError
+        ? error.message
+        : "The listing failed.",
+    );
   }
 };
 
@@ -428,7 +434,10 @@ const handleCall = async (
             ? timeoutEvent
             : {
                 code: "provider_tool_unavailable",
-                message: "The provider tool failed.",
+                message:
+                  error instanceof ProviderToolUnavailableError
+                    ? error.message
+                    : "The provider tool failed.",
               };
           if (!signal.aborted || timeout.aborted) {
             logWarn(

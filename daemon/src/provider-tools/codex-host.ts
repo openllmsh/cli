@@ -33,6 +33,7 @@ import {
   clientFor,
 } from "../native-runtime/codex-app-server";
 import { isRecord } from "./is-record";
+import { ProviderToolUnavailableError } from "./unavailable-error";
 
 /** The Codex MCP server that carries the account's connectors. */
 export const CODEX_CONNECTORS_SERVER = "codex_apps";
@@ -116,7 +117,7 @@ const assertConnectorsSignedIn = (status: unknown): void => {
     (row) => isRecord(row) && row.name === CODEX_CONNECTORS_SERVER,
   );
   if (isRecord(server) && server.authStatus === "notLoggedIn") {
-    throw new Error(
+    throw new ProviderToolUnavailableError(
       "ChatGPT connectors are unavailable: not signed in to ChatGPT in Codex.",
     );
   }
