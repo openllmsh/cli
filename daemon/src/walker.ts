@@ -3090,6 +3090,8 @@ const withoutContextOverflowHopTag = (response: Response): Response => {
 type THopServed = {
   readonly response: Response;
   readonly servedLocally: boolean;
+  /** Capture owned (or may have owned) the upstream send: a terminal, never held. */
+  readonly captureOwned?: boolean;
   /** Local account slot that served it (multi-account); absent ⇒ 0. */
   readonly accountIndex?: number;
 };
@@ -3951,6 +3953,7 @@ const walkPlan = async (
               : nativeDecline,
           ),
           servedLocally: true,
+          captureOwned: true,
         };
       }
       // An upstream auth or rate refusal applies to this account, not just
@@ -4434,8 +4437,9 @@ const walkPlan = async (
       if (
         kindDeclines.length > 0 &&
         served.servedLocally &&
-        served.response.status >= 400 &&
-        served.response.status < 499 &&
+        served.captureOwned !== true &&
+        !served.response.ok &&
+        served.response.status !== 499 &&
         !served.response.headers.has(CONTEXT_OVERFLOW_HOP_HEADER) &&
         !args.req.signal.aborted
       ) {

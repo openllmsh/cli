@@ -6,19 +6,11 @@
 
 import type { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import type {
-  TBeginMarketplaceLoadOptions,
-  THostTool,
-  TMarketplaceLaunch,
-  TMarketplaceLoad,
-  TPermission,
-  TUpstream,
-} from "@openllmsh/sdk/mcp";
+import type { THostTool, TPermission, TUpstream } from "@openllmsh/sdk/mcp";
 import {
   attachMarketplaceUpstreams,
   availableProviderUpstreams,
   beginHostUpstreams,
-  beginMarketplaceLoad as beginMarketplaceLoadSdk,
   createMcpServer as createSdkMcpServer,
   LAUNCH_TIMEOUT_MS,
   OPENLLM_MEMORY_BUILTIN_ID,
@@ -27,7 +19,6 @@ import {
 } from "@openllmsh/sdk/mcp";
 import type { TGateway } from "../clients/gateway";
 import { fetchAccess, resolveGateway } from "../clients/gateway";
-import type { TMarketplaceLaunch as TCliMarketplaceLaunch } from "../clients/marketplace";
 import type { TMcpGroup } from "../commands";
 import { mcpGroupsForTier } from "../commands";
 import { CLI_VERSION } from "../env";
@@ -124,44 +115,6 @@ export const wantsProviderTools = ({
 /** Tests and older imports still call `createMcpServer` from this module. */
 export const createMcpServer = createCliMcpServer;
 
-type TCliBeginOptions = {
-  readonly fetchLaunch?: (
-    gateway: TGateway,
-  ) => Promise<TCliMarketplaceLaunch | TMarketplaceLaunch>;
-  readonly connect?: (
-    servers: TCliMarketplaceLaunch["servers"],
-  ) => Promise<readonly TUpstream[]>;
-};
-
-/** CLI-shaped wrapper around the SDK loader (requested groups first). */
-export const beginMarketplaceLoad = (
-  requested: readonly TMcpGroup[],
-  gateway: TGateway,
-  options: TCliBeginOptions = {},
-): TMarketplaceLoad => {
-  const config = { baseUrl: gateway.cloudOrigin, apiKey: gateway.apiKey };
-  const sdkOptions: TBeginMarketplaceLoadOptions = {
-    groups: requested,
-    clientVersion: CLI_VERSION,
-    ...(options.fetchLaunch === undefined
-      ? {}
-      : {
-          fetchLaunch: async () => {
-            const launch = await options.fetchLaunch?.(gateway);
-            return (launch ?? { servers: [] }) as TMarketplaceLaunch;
-          },
-        }),
-    ...(options.connect === undefined
-      ? {
-          connect: (servers) => connectUpstreamsWithStdio(servers),
-        }
-      : {
-          connect: async (servers) => options.connect?.(servers) ?? [],
-        }),
-  };
-  return beginMarketplaceLoadSdk(config, sdkOptions);
-};
-
 export const runMcpServer = async (
   requested: readonly TMcpGroup[],
 ): Promise<void> => {
@@ -232,35 +185,32 @@ export const runMcpServer = async (
 
   let attachedLate = false;
   serveStdio(async () => {
-    const [{ tier, permissions, admin }] = await Promise.all([
-      accessPromise,
-      Promise.race([
-        launchPromise.then(() => undefined),
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, LAUNCH_TIMEOUT_MS);
-        }),
-      ]),
-    ]);
+    // One cap for everything the first `tools/list` waits on: the launch and
+    // the provider listing run side by side, never one after the other.
+    const cap = new Promise<void>((resolve) => {
+      setTimeout(resolve, LAUNCH_TIMEOUT_MS);
+    });
+    let server: ReturnType<typeof createCliMcpServer> | undefined;
     // Provider tools (claude__*, codex__*) when the key may use them: the
     // connect-time listing is awaited (capped) so the first `tools/list`
     // already carries them; re-listed every 10 minutes, a change sends
     // `list_changed`. One listing per connect, never a second one.
-    const providerTools = await providerToolsPromise;
-    let server: ReturnType<typeof createCliMcpServer> | undefined;
-    if (providerTools !== undefined) {
-      const refresh = startProviderToolsRefresh(providerTools, () => {
+    const providerListing = providerToolsPromise.then(async (manager) => {
+      if (manager === undefined) return undefined;
+      const refresh = startProviderToolsRefresh(manager, () => {
         if (server !== undefined)
-          syncUpstreams(server, availableProviderUpstreams(providerTools));
+          syncUpstreams(server, availableProviderUpstreams(manager));
       });
       process.once("exit", refresh.stop);
       process.stdin.once("end", refresh.stop);
-      await Promise.race([
-        refresh.first,
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, LAUNCH_TIMEOUT_MS);
-        }),
-      ]);
-    }
+      await Promise.race([refresh.first, cap]);
+      return manager;
+    });
+    const [{ tier, permissions, admin }, providerTools] = await Promise.all([
+      accessPromise,
+      providerListing,
+      Promise.race([launchPromise.then(() => undefined), cap]),
+    ]);
     const marketplaceAtCreate = upstreams;
     server = createCliMcpServer({
       requested,
