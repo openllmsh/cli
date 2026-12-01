@@ -11,7 +11,11 @@
  */
 
 import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
   mkdirSync,
+  openSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -306,9 +310,19 @@ const readSavedPage = (file: string): string | null => {
     const real = realpathSync(file);
     const root = realpathSync(daemonTempDir());
     if (!real.startsWith(root + sep)) return null;
-    const stat = statSync(real);
-    if (!stat.isFile() || stat.size > ARTIFACT_PAGE_MAX_BYTES) return null;
-    return readFileSync(real, "utf8");
+    // Validate the opened descriptor, not the path: the file could be swapped
+    // (for a FIFO, or a symlink out of the root) between a stat and a read.
+    const fd = openSync(
+      real,
+      fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | fsConstants.O_NOFOLLOW,
+    );
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > ARTIFACT_PAGE_MAX_BYTES) return null;
+      return readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return null;
   }
