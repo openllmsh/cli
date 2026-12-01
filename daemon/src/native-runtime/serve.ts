@@ -126,6 +126,7 @@ import type {
 import {
   isNativeRuntimeProvider,
   nativeRequestOf,
+  TOOL_CHOICE_BEST_EFFORT_NOTE,
   tokensFromResponse,
   unsupportedNativeControl,
   ZERO_TOKENS,
@@ -708,20 +709,42 @@ export const tryServeNativeRuntime = async (
   // TODO(docs/audit/2026-08-30-claude-code-bridge-failures.md §4 B2): route
   // bridge-only temperature requests through an approved temperature-honoring
   // transport rather than rejecting this native capability gap.
-  const unsupported = unsupportedNativeControl(params.canonical);
-  if (unsupported !== null) {
-    return { declined: `native runtime can't honor ${unsupported}` };
-  }
+  //
   // Resolve the concrete selection ONCE, ahead of the tool/text branch.
   // The walker supplies either an explicit variant or the provider default.
-  // `null` (direct callers only) keeps the plain native path.
+  // `null` (direct callers only) keeps the plain native path. Resolved before
+  // the control gate: the Claude facade serves tool_choice best-effort.
   const explicitDispatch = resolveExplicitDispatch(
     params.provider,
     params.executionSelection,
     { hasClientTools: hasClientTools(params.canonical) },
   );
+  const isClaudeFacade =
+    params.provider === "claude_code" &&
+    explicitDispatch !== null &&
+    explicitDispatch.ok &&
+    explicitDispatch.variant === "sdk-facade";
+  const unsupported = unsupportedNativeControl(params.canonical, {
+    toolChoiceBestEffort: isClaudeFacade,
+  });
+  if (unsupported !== null) {
+    return { declined: `native runtime can't honor ${unsupported}` };
+  }
   if (explicitDispatch !== null && !explicitDispatch.ok) {
     return { declined: explicitDispatch.declined };
+  }
+  if (
+    isClaudeFacade &&
+    params.canonical.tool_choice !== undefined &&
+    params.canonical.tool_choice !== "auto"
+  ) {
+    logInfo("native-runtime", TOOL_CHOICE_BEST_EFFORT_NOTE, {
+      model: params.providerModelId,
+      toolChoice:
+        typeof params.canonical.tool_choice === "string"
+          ? params.canonical.tool_choice
+          : "function",
+    });
   }
   // `sdk-facade`/`sdk-facade-capture` (phase 6, H1-H4): a SELF-CONTAINED,
   // stateless completion facade — full canonical history replay every turn,

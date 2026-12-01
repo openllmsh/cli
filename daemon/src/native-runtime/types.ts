@@ -270,6 +270,10 @@ export type TNativeRequest = {
  */
 export const unsupportedNativeControl = (
   req: TChatCompletionRequest,
+  options: {
+    /** Serve a non-`auto` tool_choice at `auto` instead of declining. */
+    readonly toolChoiceBestEffort?: boolean;
+  } = {},
 ): string | null => {
   const set = (v: unknown): boolean => v !== undefined && v !== null;
   if (set(req.temperature) && req.temperature !== 1) return "temperature";
@@ -289,10 +293,29 @@ export const unsupportedNativeControl = (
   if (set(req.response_format)) return "response_format";
   // tool_choice "auto" (or absent) = the native default (the model decides). A
   // forced / "none" / specific choice can't be enforced by the SDK query or the
-  // app-server → decline so the manual transport applies it.
-  if (set(req.tool_choice) && req.tool_choice !== "auto") return "tool_choice";
+  // app-server → decline so the manual transport applies it — except on a
+  // runtime that serves it best-effort (see `TOOL_CHOICE_BEST_EFFORT_NOTE`).
+  if (
+    options.toolChoiceBestEffort !== true &&
+    set(req.tool_choice) &&
+    req.tool_choice !== "auto"
+  ) {
+    return "tool_choice";
+  }
   return null;
 };
+
+/**
+ * Why the Claude `sdk-facade` serves a non-`auto` `tool_choice` as `auto`
+ * instead of declining: its callers have no handrolled fallback, so a decline
+ * fails the whole request. The CLI has no way to take a caller's choice (it
+ * always sends `auto`), and Claude Code itself demotes a forced choice to
+ * `auto` for models that refuse one (Opus/Sonnet 5.5, Fable 5.1 reject it
+ * upstream). Serving at `auto` is what OpenRouter does with a parameter the
+ * model can't take.
+ */
+export const TOOL_CHOICE_BEST_EFFORT_NOTE =
+  "tool_choice served as auto (the Claude facade cannot send it)";
 
 export const nativeRequestOf = (
   canonical: TChatCompletionRequest,
