@@ -113,11 +113,14 @@ export const accountScopeOf = async (req: Request): Promise<TAccountScope> => {
       ? { scope: "account", claim }
       : PUBLIC;
   }
-  // Loopback: the plan's claim first, else this caller's cached one.
+  // Loopback: a walk under a plan uses ONLY that plan's claim (a plan with
+  // none means the cloud minted none); off a plan, this caller's cached one.
   const identity = loopbackClaimIdentity(bearerOf(req));
   const binding = currentPlanBinding();
-  const cached = binding?.claim == null ? loopbackClaimFor(identity) : null;
-  const token = binding?.claim ?? cached?.token ?? null;
+  const token =
+    binding !== null
+      ? binding.claim
+      : (loopbackClaimFor(identity)?.token ?? null);
   const claim = await verified(token, "loopback");
   if (claim === null || !claimAllowsProviderAccount(claim)) return PUBLIC;
   // The claim must be for the policy the plan was signed under (or, off a
