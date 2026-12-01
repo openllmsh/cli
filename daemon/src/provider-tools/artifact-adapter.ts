@@ -425,11 +425,14 @@ const localRoots = (): string[] => {
     .sort((a, b) => b.length - a.length);
 };
 
-const redactDir = (text: string): string => {
-  let out = text;
-  for (const dir of localRoots()) out = out.split(dir).join("[redacted]");
-  return out;
-};
+/** A redactor over the roots found once (per result, so env changes still show). */
+const redactorFor =
+  (roots: readonly string[]) =>
+  (text: string): string => {
+    let out = text;
+    for (const dir of roots) out = out.split(dir).join("[redacted]");
+    return out;
+  };
 
 /** Every string inside `value` goes through `fn` (depth-capped like the key walk). */
 const mapStrings = (
@@ -450,17 +453,19 @@ const mapStrings = (
   );
 };
 
-const scrubText = (text: string): string => {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (typeof parsed === "object" && parsed !== null) {
-      return redactDir(JSON.stringify(stripPathKeys(parsed)));
+const scrubTextWith =
+  (redact: (text: string) => string) =>
+  (text: string): string => {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === "object" && parsed !== null) {
+        return redact(JSON.stringify(stripPathKeys(parsed)));
+      }
+    } catch {
+      // not JSON: redact only
     }
-  } catch {
-    // not JSON: redact only
-  }
-  return redactDir(text);
-};
+    return redact(text);
+  };
 
 /**
  * An `Artifact` result goes to the remote caller, so it must not carry this
@@ -475,17 +480,21 @@ export const scrubArtifactResult = <
   },
 >(
   result: T,
-): T => ({
-  ...result,
-  content: result.content.map(
-    (part) => mapStrings(stripPathKeys(part), scrubText) as typeof part,
-  ),
-  ...(result.structuredContent === undefined
-    ? {}
-    : {
-        structuredContent: mapStrings(
-          stripPathKeys(result.structuredContent),
-          redactDir,
-        ) as Record<string, unknown>,
-      }),
-});
+): T => {
+  const redact = redactorFor(localRoots());
+  const scrubText = scrubTextWith(redact);
+  return {
+    ...result,
+    content: result.content.map(
+      (part) => mapStrings(stripPathKeys(part), scrubText) as typeof part,
+    ),
+    ...(result.structuredContent === undefined
+      ? {}
+      : {
+          structuredContent: mapStrings(
+            stripPathKeys(result.structuredContent),
+            redact,
+          ) as Record<string, unknown>,
+        }),
+  };
+};
