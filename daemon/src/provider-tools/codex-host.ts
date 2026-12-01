@@ -106,6 +106,16 @@ const isLimitError = (error: unknown, signal: AbortSignal): boolean =>
   (error instanceof Error &&
     /^codex app-server \S+ (timed out|aborted)$/.test(error.message));
 
+/**
+ * The app-server itself going away mid-call is a failed request (the client
+ * respawns for the next one), never the tool's answer.
+ */
+const isTransportError = (error: unknown): boolean =>
+  error instanceof Error &&
+  /^codex app-server (exited|not running|is not initialized)/.test(
+    error.message,
+  );
+
 export type TCodexToolHostDeps = {
   readonly clientFor: (account: TProviderToolAccount) => CodexAppServerClient;
   readonly cliVersion: (
@@ -162,7 +172,9 @@ export const createCodexToolHost = (
         );
         return callResultOf(result);
       } catch (error) {
-        if (isLimitError(error, opts.signal)) throw error;
+        if (isLimitError(error, opts.signal) || isTransportError(error)) {
+          throw error;
+        }
         return {
           content: [
             {

@@ -82,6 +82,9 @@ type TPending = {
  */
 export const CLAUDE_MCP_SERVE_ABANDONED_RETIRE_MS = 60_000;
 
+/** The longest single line the child may write before it is retired. */
+export const CLAUDE_MCP_SERVE_MAX_LINE_BYTES = 32 * 1024 * 1024;
+
 /** The session's own deadline for `initialize` + `tools/list`. */
 export const CLAUDE_MCP_SERVE_HANDSHAKE_MS = 60_000;
 
@@ -194,28 +197,40 @@ export class ClaudeMcpServeSession {
     const decoder = new TextDecoder();
     const reader = stdout.getReader();
     let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+    try {
       for (;;) {
-        const newline = buffer.indexOf("\n");
-        if (newline < 0) break;
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
-        if (line.length === 0) continue;
-        try {
-          this.route(JSON.parse(line) as Record<string, unknown>);
-        } catch {
-          // Non-JSON noise on stdout: skip.
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        for (;;) {
+          const newline = buffer.indexOf("\n");
+          if (newline < 0) break;
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (line.length === 0) continue;
+          try {
+            this.route(JSON.parse(line) as Record<string, unknown>);
+          } catch {
+            // Non-JSON noise on stdout: skip.
+          }
+        }
+        // A line that never ends is a runaway child, not a result: retire it
+        // rather than buffer without bound.
+        if (buffer.length > CLAUDE_MCP_SERVE_MAX_LINE_BYTES) {
+          if (this.child === child) void this.stop();
+          return;
         }
       }
-    }
-    // The child went away: fail what was in flight and respawn on demand.
-    if (this.child === child) {
-      this.child = null;
-      this.ready = null;
-      this.failPending(new Error("claude mcp serve exited"));
+    } catch {
+      // A broken stdout is the child going away: handled below.
+    } finally {
+      // The child went away: fail what was in flight and respawn on demand.
+      if (this.child === child) {
+        this.child = null;
+        this.ready = null;
+        this.failPending(new Error("claude mcp serve exited"));
+        void child.terminate().catch(() => {});
+      }
     }
   }
 
@@ -231,8 +246,8 @@ export class ClaudeMcpServeSession {
     const entry = this.pending.get(id);
     if (entry === undefined) return;
     this.pending.delete(id);
-    const error = message.error as { message?: unknown } | undefined;
-    if (error !== undefined) {
+    const error = message.error as { message?: unknown } | null | undefined;
+    if (error !== undefined && error !== null) {
       entry.reject(
         new Error(
           typeof error.message === "string" ? error.message : "mcp error",

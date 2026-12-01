@@ -14,10 +14,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonTempDir } from "../sandbox/working-set/base";
 
@@ -274,29 +276,73 @@ export const withArtifactFile = async <T>(
   }
 };
 
-const PATH_RESULT_KEYS: ReadonlySet<string> = new Set([
-  "path",
-  "file_path",
-  "filePath",
-  "paths",
-]);
+/** Result keys that name a local file or directory (matched by name, wherever they nest). */
+const PATH_RESULT_KEY =
+  /path|saved_?(to|as|file)|local_?file|out_?dir|directory/i;
+const WALK_DEPTH_CAP = 16;
 
+/** Drops path-named keys; beyond the depth cap a branch is dropped, never passed through. */
 const stripPathKeys = (value: unknown, depth = 0): unknown => {
-  if (depth > 8 || typeof value !== "object" || value === null) return value;
+  if (typeof value !== "object" || value === null) return value;
+  if (depth > WALK_DEPTH_CAP) return null;
   if (Array.isArray(value))
     return value.map((v) => stripPathKeys(v, depth + 1));
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([key]) => !PATH_RESULT_KEYS.has(key))
+      .filter(([key]) => !PATH_RESULT_KEY.test(key))
       .map(([key, inner]) => [key, stripPathKeys(inner, depth + 1)]),
   );
 };
 
+const realOrSelf = (dir: string): string => {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return dir;
+  }
+};
+
+/** Local roots a saved file may sit under, most specific first. */
+const localRoots = (): string[] => {
+  const raw = [
+    join(daemonTempDir(), "artifact"),
+    daemonTempDir(),
+    tmpdir(),
+    homedir(),
+  ];
+  const all = new Set<string>();
+  for (const dir of raw) {
+    all.add(dir);
+    all.add(realOrSelf(dir));
+  }
+  return [...all]
+    .filter((dir) => dir.length > 1)
+    .sort((a, b) => b.length - a.length);
+};
+
 const redactDir = (text: string): string => {
-  const dirs = [join(daemonTempDir(), "artifact"), daemonTempDir()];
   let out = text;
-  for (const dir of dirs) out = out.split(dir).join("[redacted]");
+  for (const dir of localRoots()) out = out.split(dir).join("[redacted]");
   return out;
+};
+
+/** Every string inside `value` goes through `fn` (depth-capped like the key walk). */
+const mapStrings = (
+  value: unknown,
+  fn: (text: string) => string,
+  depth = 0,
+): unknown => {
+  if (typeof value === "string") return fn(value);
+  if (typeof value !== "object" || value === null) return value;
+  if (depth > WALK_DEPTH_CAP) return null;
+  if (Array.isArray(value))
+    return value.map((v) => mapStrings(v, fn, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, inner]) => [
+      key,
+      mapStrings(inner, fn, depth + 1),
+    ]),
+  );
 };
 
 const scrubText = (text: string): string => {
@@ -313,8 +359,9 @@ const scrubText = (text: string): string => {
 
 /**
  * An `Artifact` result goes to the remote caller, so it must not carry this
- * machine's filesystem paths: JSON text loses its `path`-like fields, and any
- * remaining mention of the daemon temp dir is redacted.
+ * machine's filesystem paths: path-named keys are dropped (JSON text too), and
+ * every string anywhere in a content part or the structured content has the
+ * daemon temp dir, the OS temp dir and the home dir redacted.
  */
 export const scrubArtifactResult = <
   T extends {
@@ -325,16 +372,15 @@ export const scrubArtifactResult = <
   result: T,
 ): T => ({
   ...result,
-  content: result.content.map((part) =>
-    typeof part.text === "string"
-      ? { ...part, text: scrubText(part.text) }
-      : part,
+  content: result.content.map(
+    (part) => mapStrings(stripPathKeys(part), scrubText) as typeof part,
   ),
   ...(result.structuredContent === undefined
     ? {}
     : {
-        structuredContent: JSON.parse(
-          redactDir(JSON.stringify(stripPathKeys(result.structuredContent))),
+        structuredContent: mapStrings(
+          stripPathKeys(result.structuredContent),
+          redactDir,
         ) as Record<string, unknown>,
       }),
 });
