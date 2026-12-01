@@ -38,6 +38,7 @@ import { stripHopByHopResponseHeaders } from "../forward";
 import {
   dropLoopbackClaim,
   LOOPBACK_CLAIM_FRESH_MS,
+  loopbackClaimDropEpoch,
   loopbackClaimFor,
   loopbackClaimIdentity,
   rememberLoopbackClaim,
@@ -75,6 +76,7 @@ const refreshLoopbackClaim = async (
     return;
   const audience = permissionClaimAudience();
   if (audience === null) return;
+  const epochBefore = loopbackClaimDropEpoch();
   const token = await fetchPermissionClaim(
     audience,
     callerKey,
@@ -85,6 +87,9 @@ const refreshLoopbackClaim = async (
     dropLoopbackClaim(identity);
     return;
   }
+  // A drop (a failed refresh or a policy-revision change) landed while this
+  // fetch was in flight: its token predates it, so it is never stored.
+  if (loopbackClaimDropEpoch() !== epochBefore) return;
   // Stored with its own revision, so the check against the revision the
   // daemon last saw for this caller runs on it like on any cached claim.
   rememberLoopbackClaim(identity, token, await loopbackClaimRevision(token));
@@ -108,12 +113,19 @@ export type TLoopbackDeps = {
   ) => Promise<Response>;
 };
 
+/** Served here only with a host, a signed-in account and an account claim. */
+export const canServeLoopbackLocally: TLoopbackDeps["canServeLocally"] = async (
+  provider,
+  account,
+  req,
+) =>
+  providerToolHost(provider) !== null &&
+  resolveProviderAccount(provider, account) !== null &&
+  (await accountScopeOf(req)).scope === "account";
+
 const defaultDeps: TLoopbackDeps = {
   refreshClaim: refreshLoopbackClaim,
-  canServeLocally: async (provider, account, req) =>
-    providerToolHost(provider) !== null &&
-    resolveProviderAccount(provider, account) !== null &&
-    (await accountScopeOf(req)).scope === "account",
+  canServeLocally: canServeLoopbackLocally,
   forward: (path, callerKey, body, signal) =>
     fetch(cloudUrl(path), {
       method: "POST",

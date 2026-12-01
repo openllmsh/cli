@@ -74,6 +74,14 @@ type TPending = {
   readonly reject: (error: Error) => void;
 };
 
+/**
+ * How long a call the client aborted may stay unanswered before its child is
+ * retired: a child that honours `notifications/cancelled` may never reply, and
+ * its call's resources would otherwise outlive the call for as long as traffic
+ * keeps the session from going idle. Matches the handler's slot grace.
+ */
+export const CLAUDE_MCP_SERVE_ABANDONED_RETIRE_MS = 60_000;
+
 /** The session's own deadline for `initialize` + `tools/list`. */
 export const CLAUDE_MCP_SERVE_HANDSHAKE_MS = 60_000;
 
@@ -123,6 +131,7 @@ export class ClaudeMcpServeSession {
       bin: string,
       index: number,
     ) => TSupervisedChild = spawnClaudeMcpServe,
+    private readonly abandonedRetireMs: number = CLAUDE_MCP_SERVE_ABANDONED_RETIRE_MS,
   ) {}
 
   /** True while a child is running (test and diagnostics seam). */
@@ -150,8 +159,12 @@ export class ClaudeMcpServeSession {
     this.ready = null;
     this.sessionAbort.abort();
     this.sessionAbort = new AbortController();
-    this.failPending(new Error("claude mcp serve stopped"));
+    // Callers are rejected at once, but what an abandoned call holds (a slot,
+    // a temp dir the child may still read) is released only once the child is
+    // confirmed gone: never while termination is merely under way.
+    this.failPending(new Error("claude mcp serve stopped"), false);
     if (child !== null) await child.terminate().catch(() => {});
+    this.settleAbandoned();
   }
 
   private settleAbandoned(): void {
@@ -159,8 +172,8 @@ export class ClaudeMcpServeSession {
     this.abandonedCalls.clear();
   }
 
-  private failPending(error: Error): void {
-    this.settleAbandoned();
+  private failPending(error: Error, settleAbandoned = true): void {
+    if (settleAbandoned) this.settleAbandoned();
     for (const [, entry] of this.pending) entry.reject(error);
     this.pending.clear();
   }
@@ -258,6 +271,18 @@ export class ClaudeMcpServeSession {
               this.abandonedCalls.set(id, settled);
             }),
           );
+          // A call still unanswered after the bound retires its child (a
+          // timeout recycles it below at once); the resources it held are
+          // released when that child is confirmed stopped.
+          if (reason !== "timed out") {
+            const owner = this.child;
+            const retire = setTimeout(() => {
+              if (this.abandonedCalls.has(id) && this.child === owner) {
+                void this.stop();
+              }
+            }, this.abandonedRetireMs);
+            retire.unref?.();
+          }
         }
         reject(new Error(`claude mcp serve ${method} ${reason}`));
         // A call that outlived its deadline may be wedged for good: recycle
@@ -392,20 +417,32 @@ export class ClaudeMcpServeSession {
   }
 }
 
-/** One session per Claude account index (the roster index is device-local). */
-const sessions = new Map<number, ClaudeMcpServeSession>();
+/**
+ * One session per Claude account index (the roster index is device-local),
+ * bound to the account hash it was started for: when a different account takes
+ * the slot, the old child (started under the previous login) is retired and a
+ * fresh one is made, so a call pinned to the new account never reaches it.
+ */
+const sessions = new Map<
+  number,
+  { readonly hash: string | null; readonly session: ClaudeMcpServeSession }
+>();
 
-export const claudeMcpServeSession = (index: number): ClaudeMcpServeSession => {
+export const claudeMcpServeSession = (
+  index: number,
+  hash: string | null,
+): ClaudeMcpServeSession => {
   const existing = sessions.get(index);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined && existing.hash === hash) return existing.session;
+  if (existing !== undefined) void existing.session.stop();
   const created = new ClaudeMcpServeSession(index, cliBin("claude_code"));
-  sessions.set(index, created);
+  sessions.set(index, { hash, session: created });
   return created;
 };
 
 /** Stop every session (daemon shutdown, tests). */
 export const stopClaudeMcpServeSessions = async (): Promise<void> => {
-  const all = [...sessions.values()];
+  const all = [...sessions.values()].map((entry) => entry.session);
   sessions.clear();
   await Promise.all(all.map((s) => s.stop()));
 };

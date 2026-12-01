@@ -51,7 +51,7 @@ export type TClaudeToolHostDeps = {
 };
 
 const defaultDeps: TClaudeToolHostDeps = {
-  session: (account) => claudeMcpServeSession(account.index),
+  session: (account) => claudeMcpServeSession(account.index, account.hash),
   cliVersion: (account) =>
     cliVersion(cliBin("claude_code"), cliEnv("claude_code", account.index)),
 };

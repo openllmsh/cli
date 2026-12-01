@@ -2972,6 +2972,12 @@ export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
     }
     const compactedArgs: TWalkArgs = {
       ...args,
+      // Decoded from the compacted body: compaction can drop a message that
+      // carried a tool reference, which must not keep gating the retry.
+      toolDecoding: decodeToolKinds(
+        toolWireOfSurface(args.surface),
+        compacted.body,
+      ),
       rawBody: compacted.body,
       rawBytes: new TextEncoder().encode(JSON.stringify(compacted.body))
         .buffer as ArrayBuffer,
@@ -4008,9 +4014,12 @@ const walkPlan = async (
         // Final-hop handrolled overflow returns a Response, not hopRetry, so
         // tag it here or compact-in-place cannot find the overflowing hop.
         return {
+          // Only a CONFIRMED overflow is tagged: an ordinary 4xx must stay
+          // holdable for a pending kind-decline come-back.
           response:
             !served.ok &&
-            !shouldDemoteOnContextOverflow(contextOverflowStrategy)
+            !shouldDemoteOnContextOverflow(contextOverflowStrategy) &&
+            (await isContextOverflowResponse(served))
               ? tagContextOverflowHop(served, hop)
               : served,
           servedLocally: true,
@@ -4751,6 +4760,29 @@ const walkPlan = async (
       });
     } finally {
       comeBackKey = null;
+    }
+    // The caller left during the come-back: answer the cancellation itself,
+    // not a held error, and report no provider fault.
+    if (
+      args.req.signal.aborted &&
+      served !== HOP_CONTINUE &&
+      served !== HOP_KIND_DECLINE &&
+      !served.response.ok
+    ) {
+      void served.response.body?.cancel().catch(() => {});
+      if (heldFinal !== null) {
+        void heldFinal.served.response.body?.cancel().catch(() => {});
+        heldFinal = null;
+      }
+      if (heldLaterTerminal !== null) {
+        void heldLaterTerminal.response.body?.cancel().catch(() => {});
+        heldLaterTerminal = null;
+      }
+      if (keptComeBackError !== null) {
+        void keptComeBackError.served.response.body?.cancel().catch(() => {});
+        keptComeBackError = null;
+      }
+      return errorJson(499, "client aborted request");
     }
     if (
       served !== HOP_CONTINUE &&

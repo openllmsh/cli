@@ -523,7 +523,11 @@ class CodexAppServerClient {
   private toolThread: Promise<string> | null = null;
 
   private async toolThreadId(options: TCodexRequestOptions): Promise<string> {
-    await this.ensureStarted();
+    await awaitSharedWork(
+      this.ensureStarted(),
+      options,
+      "codex app-server start",
+    );
     if (this.toolThread === null) {
       // Shared by every caller: its own default deadline, never one caller's
       // signal (that caller leaving must not fail the thread for the rest).
@@ -551,7 +555,11 @@ class CodexAppServerClient {
   async listMcpServerStatus(
     options: TCodexRequestOptions = {},
   ): Promise<unknown> {
-    await this.ensureStarted();
+    await awaitSharedWork(
+      this.ensureStarted(),
+      options,
+      "codex app-server start",
+    );
     return this.request("mcpServerStatus/list", { limit: 100 }, options);
   }
 

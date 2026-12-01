@@ -36,6 +36,15 @@ type TEntry = {
 
 const entries = new Map<string, TEntry>();
 
+/**
+ * Bumped by every drop. A refresh that began before a drop must not store its
+ * (older) token afterwards: it was minted before the key lost its permission.
+ */
+let dropEpoch = 0;
+
+/** The current drop epoch; compare before and after an async claim fetch. */
+export const loopbackClaimDropEpoch = (): number => dropEpoch;
+
 /** The cache identity of a loopback caller's key. */
 export const loopbackClaimIdentity = (callerKey: string | undefined): string =>
   callerKey === undefined || callerKey.length === 0
@@ -49,6 +58,7 @@ export const rememberLoopbackClaim = (
   policyRev: string | null,
 ): void => {
   if (token === null || token === undefined || token.length === 0) {
+    dropEpoch += 1;
     entries.delete(identity);
     return;
   }
@@ -68,10 +78,12 @@ export const loopbackClaimFor = (identity: string): TEntry | null =>
 
 /** Forget one caller's claim (its policy revision changed). */
 export const dropLoopbackClaim = (identity: string): void => {
+  dropEpoch += 1;
   entries.delete(identity);
 };
 
 /** Forget every claim: a fresh bootstrap snapshot (new claim key, new plans). */
 export const clearLoopbackClaims = (): void => {
+  dropEpoch += 1;
   entries.clear();
 };

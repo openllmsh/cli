@@ -65,6 +65,8 @@ type TEvent =
 type THeld = {
   readonly client: CodexAppServerClient;
   readonly threadId: string;
+  /** The scopes the turn started under: a continuation must hold them all. */
+  readonly scopes: ReadonlySet<TToolScope>;
   /** The live turn id (from `turn/start`) — needed to `turn/interrupt` a
    *  stalled turn so it doesn't keep generating in the SHARED app-server
    *  process (Batch B). */
@@ -234,6 +236,7 @@ export const startCodexToolTurn = async (
   const h: THeld = {
     client,
     threadId,
+    scopes: params.scopes,
     turnId: null,
     pending: new Map(),
     queue: [],
@@ -274,12 +277,21 @@ export const startCodexToolTurn = async (
  *  an extra `inputText` content item instead of being dropped. */
 export const continueCodexToolTurn = async (
   toolResults: ReadonlyArray<{ readonly id: string; readonly content: string }>,
+  scopes: ReadonlySet<TToolScope>,
   injectedContext: string | null = null,
 ): Promise<TToolTurnResult> => {
   evictStale();
   const h = toolResults.map((r) => held.get(r.id)).find((x) => x !== undefined);
   if (h === undefined) {
     return { kind: "declined", reason: "no held codex tool session" };
+  }
+  // The held turn carries the account features of its start request: a
+  // continuation that no longer holds every scope it started with (a request
+  // without `provider_account.use`) must not resume it or read its output.
+  for (const scope of h.scopes) {
+    if (!scopes.has(scope)) {
+      return { kind: "declined", reason: "no held codex tool session" };
+    }
   }
   const matched = toolResults.filter((r) => h.pending.has(r.id));
   for (const [index, r] of matched.entries()) {

@@ -186,7 +186,11 @@ export const tryServeNativeToolTurn = async (
             params.continuationToken ?? null,
             params.continuationIdentity,
           )
-        : await continueCodexToolTurn(trailingToolResults, injectedContext)
+        : await continueCodexToolTurn(
+            trailingToolResults,
+            params.scopes,
+            injectedContext,
+          )
       : // START: the last user turn opens a new held turn.
         isClaude
         ? await startToolTurn(
