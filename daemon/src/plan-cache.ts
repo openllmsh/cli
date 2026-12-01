@@ -61,6 +61,7 @@ import {
   dropLoopbackClaim,
   PAIRED_CLAIM_IDENTITY,
 } from "./loopback-claim-cache";
+import { stateScoped } from "./state-scoped";
 
 export type TCachedPlan = {
   readonly planParam: string;
@@ -96,13 +97,18 @@ type TTeamPlanWarmEntry = {
 const warmTeamPlans = new Map<string, TTeamPlanWarmEntry>();
 let warmTeamPlanTimer: ReturnType<typeof setInterval> | null = null;
 
-/** Revisions belong to the caller, never to the daemon as a whole. */
-const policies = new Map<string, { rev: string | null; epoch: number }>();
+/** Revisions belong to the caller, never to the daemon as a whole, and are
+ *  this daemon's observations: scoped to its state dir like its other memory
+ *  (`state-scoped.ts`), so a process re-pointed at another state dir starts
+ *  from that daemon's own view. */
+const policiesOf = stateScoped(
+  () => new Map<string, { rev: string | null; epoch: number }>(),
+);
 const pairedIdentity = PAIRED_CLAIM_IDENTITY;
 
 /** Capture before a fetch; opaque revisions have no inherent ordering. */
 export const currentPolicyEpoch = (identity = pairedIdentity): number =>
-  policies.get(identity)?.epoch ?? 0;
+  policiesOf().get(identity)?.epoch ?? 0;
 
 /**
  * Record the key's current access-policy revision (bootstrap
@@ -129,13 +135,13 @@ export const observePolicyRevision = (
 ): void => {
   // A plan without a revision says nothing about the policy: keep the known one.
   if (rev === undefined) return;
-  const previous = policies.get(identity);
+  const previous = policiesOf().get(identity);
   if (previous === undefined) {
-    policies.set(identity, { rev, epoch: 0 });
+    policiesOf().set(identity, { rev, epoch: 0 });
     return;
   }
   if (previous.rev === rev) return;
-  policies.set(identity, { rev, epoch: previous.epoch + 1 });
+  policiesOf().set(identity, { rev, epoch: previous.epoch + 1 });
   // A narrowed key must not keep serving its old claim for the claim's lifetime.
   dropLoopbackClaim(identity);
   for (const key of inFlight.keys()) {
@@ -150,7 +156,7 @@ export const observePolicyRevision = (
 /** Current known policy revision (tests / diagnostics). */
 export const currentPolicyRevision = (
   identity = pairedIdentity,
-): string | null => policies.get(identity)?.rev ?? null;
+): string | null => policiesOf().get(identity)?.rev ?? null;
 
 /** Remember the signed tuple that served `alias` (called after every verified
  *  plan fetch while the flag is on — the newest tuple wins). */
