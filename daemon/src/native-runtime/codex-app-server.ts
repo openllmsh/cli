@@ -63,8 +63,56 @@ type TInbound = {
   readonly method?: string;
   readonly params?: unknown;
   readonly result?: unknown;
-  readonly error?: { readonly message?: string };
+  readonly error?: { readonly message?: string; readonly code?: number };
 };
+
+/** A JSON-RPC error the app-server answered a request with, code kept. */
+export class CodexRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code: number | undefined,
+  ) {
+    super(message);
+    this.name = "CodexRpcError";
+  }
+}
+
+/** "Server overloaded; retry later." — rejected at ingress, before anything ran. */
+const RPC_OVERLOADED = -32001;
+const RPC_METHOD_NOT_FOUND = -32601;
+/** Overload retries after the first try; jittered, ~2 s in all at most. */
+const OVERLOAD_RETRY_BASE_MS = [150, 300, 600] as const;
+/** Pages of `mcpServerStatus/list` followed at most (100 servers each). */
+const MAX_STATUS_PAGES = 10;
+
+/** The Codex CLI itself is too old to serve a tool method. */
+export class CodexOutdatedError extends Error {
+  constructor(method: string) {
+    super(
+      `Update the Codex CLI: this version does not support ${method} (connector tools need a newer Codex).`,
+    );
+    this.name = "CodexOutdatedError";
+  }
+}
+
+const isRpcCode = (error: unknown, code: number): boolean =>
+  error instanceof CodexRpcError && error.code === code;
+
+const isThreadGone = (error: unknown): boolean =>
+  error instanceof CodexRpcError &&
+  /thread not found|not loaded|unknown thread/i.test(error.message);
+
+const sleepUnlessAborted = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted === true) return resolve();
+    const timer = setTimeout(done, ms);
+    function done(): void {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
 
 /** `thread/tokenUsage/updated` → the canonical usage the daemon reports. Fed
  *  the `last` (THIS-turn) breakdown, NOT the thread's cumulative `total` —
@@ -423,6 +471,7 @@ class CodexAppServerClient {
     this.sinks.clear();
     this.threadContextKeys.clear();
     this.toolThread = null;
+    this.toolThreadValue = null;
     this.stdin = null;
     this.initialized = null; // next request respawns (shared warm client only)
   }
@@ -521,6 +570,8 @@ class CodexAppServerClient {
    * with an inference thread, never persisted.
    */
   private toolThread: Promise<string> | null = null;
+  /** The resolved id of {@link toolThread}, so `thread/closed` can match it. */
+  private toolThreadValue: string | null = null;
 
   private async toolThreadId(options: TCodexRequestOptions): Promise<string> {
     await awaitSharedWork(
@@ -540,6 +591,7 @@ class CodexAppServerClient {
         if (typeof id !== "string" || id.length === 0) {
           throw new Error("codex app-server returned no tool thread");
         }
+        this.toolThreadValue = id;
         return id;
       });
       this.toolThread = opened;
@@ -550,8 +602,35 @@ class CodexAppServerClient {
     return awaitSharedWork(this.toolThread, options, "codex tool thread start");
   }
 
+  /**
+   * One request of a tool method: an overload rejection (`-32001`, answered
+   * before anything ran, so safe to repeat) is retried a few times with
+   * jitter, and a Codex too old to know the method is told so.
+   */
+  private async toolRequest(
+    method: string,
+    params: unknown,
+    options: TCodexRequestOptions,
+  ): Promise<unknown> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.request(method, params, options);
+      } catch (error) {
+        if (isRpcCode(error, RPC_METHOD_NOT_FOUND)) {
+          throw new CodexOutdatedError(method);
+        }
+        const wait = OVERLOAD_RETRY_BASE_MS[attempt];
+        if (!isRpcCode(error, RPC_OVERLOADED) || wait === undefined)
+          throw error;
+        await sleepUnlessAborted(wait * (0.5 + Math.random()), options.signal);
+        if (options.signal?.aborted === true) throw error;
+      }
+    }
+  }
+
   /** `mcpServerStatus/list`: every MCP server this account has, with its
-   *  tools (`app/list` fails on a real daemon and only names apps). */
+   *  tools and auth status (`app/list` fails on a real daemon and only names
+   *  apps). Follows `nextCursor`; the result is one `{ data }` page. */
   async listMcpServerStatus(
     options: TCodexRequestOptions = {},
   ): Promise<unknown> {
@@ -560,10 +639,30 @@ class CodexAppServerClient {
       options,
       "codex app-server start",
     );
-    return this.request("mcpServerStatus/list", { limit: 100 }, options);
+    const data: unknown[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_STATUS_PAGES; page++) {
+      const result: unknown = await this.toolRequest(
+        "mcpServerStatus/list",
+        {
+          limit: 100,
+          detail: "toolsAndAuthOnly",
+          ...(cursor === null ? {} : { cursor }),
+        },
+        options,
+      );
+      const body = typeof result === "object" && result !== null ? result : {};
+      const rows = (body as { data?: unknown }).data;
+      if (Array.isArray(rows)) data.push(...rows);
+      const next = (body as { nextCursor?: unknown }).nextCursor;
+      if (typeof next !== "string" || next.length === 0) break;
+      cursor = next;
+    }
+    return { data };
   }
 
-  /** `mcpServer/tool/call` through the hidden tool thread. */
+  /** `mcpServer/tool/call` through the hidden tool thread. A thread the
+   *  server no longer has (unloaded, or closed) is replaced once. */
   async callMcpServerTool(
     call: {
       readonly server: string;
@@ -572,8 +671,22 @@ class CodexAppServerClient {
     },
     options: TCodexRequestOptions = {},
   ): Promise<unknown> {
-    const threadId = await this.toolThreadId(options);
-    return this.request("mcpServer/tool/call", { threadId, ...call }, options);
+    const dispatch = async (): Promise<unknown> => {
+      const threadId = await this.toolThreadId(options);
+      return this.toolRequest(
+        "mcpServer/tool/call",
+        { threadId, ...call },
+        options,
+      );
+    };
+    try {
+      return await dispatch();
+    } catch (error) {
+      if (!isThreadGone(error)) throw error;
+      this.toolThread = null;
+      this.toolThreadValue = null;
+      return dispatch();
+    }
   }
 
   /** Respond to a held server→client request (a dynamic-tool call) with the
@@ -625,7 +738,10 @@ class CodexAppServerClient {
       this.pending.delete(message.id);
       if (message.error !== undefined) {
         entry.reject(
-          new Error(message.error.message ?? "codex app-server error"),
+          new CodexRpcError(
+            message.error.message ?? "codex app-server error",
+            message.error.code,
+          ),
         );
         return;
       }
@@ -656,6 +772,15 @@ class CodexAppServerClient {
           );
           return;
         }
+      }
+      // An MCP server asking the user something (connector auth, approvals):
+      // nobody can answer here, so decline — the documented client answer.
+      if (message.method === "mcpServer/elicitation/request") {
+        this.send({
+          id: message.id,
+          result: { action: "decline", content: null },
+        });
+        return;
       }
       // Everything else (approvals etc.) — refuse; never executes under
       // approvalPolicy "never" + read-only sandbox, but must not block.
@@ -700,6 +825,14 @@ class CodexAppServerClient {
       | undefined;
     const threadId = params?.threadId;
     if (threadId === undefined) return;
+    if (
+      message.method === "thread/closed" &&
+      threadId === this.toolThreadValue
+    ) {
+      this.toolThread = null;
+      this.toolThreadValue = null;
+      return;
+    }
     const sink = this.sinks.get(threadId);
     if (sink === undefined) return;
     switch (message.method) {

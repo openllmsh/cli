@@ -28,7 +28,10 @@ import {
 import { cliBin, cliEnv } from "../cli-paths";
 import { cliVersion } from "../delegation/spawn";
 import type { CodexAppServerClient } from "../native-runtime/codex-app-server";
-import { clientFor } from "../native-runtime/codex-app-server";
+import {
+  CodexOutdatedError,
+  clientFor,
+} from "../native-runtime/codex-app-server";
 import { isRecord } from "./is-record";
 
 /** The Codex MCP server that carries the account's connectors. */
@@ -81,13 +84,53 @@ export const connectorToolsFromStatus = (
   return out;
 };
 
+/** What to tell the user when a connector's own sign-in lapsed: the
+ *  `_meta._codex_apps.connector_auth_failure` of an error result. */
+const connectorAuthNote = (raw: Record<string, unknown>): string | null => {
+  if (raw.isError !== true || !isRecord(raw._meta)) return null;
+  const apps = raw._meta._codex_apps;
+  const failure = isRecord(apps) ? apps.connector_auth_failure : undefined;
+  if (!isRecord(failure)) return null;
+  const text = (key: string): string | null => {
+    const value = failure[key];
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+  const url = text("install_url");
+  const connector = text("connector_id") ?? "the connector";
+  const details = [text("auth_reason"), text("error_action")].flatMap((v) =>
+    v === null ? [] : [v],
+  );
+  return [
+    url === null
+      ? `Reconnect ${connector} in ChatGPT.`
+      : `Connect ${connector} in ChatGPT: ${url}`,
+    ...(details.length > 0 ? [`(${details.join(", ")})`] : []),
+  ].join(" ");
+};
+
+/** A logged-out `codex_apps` serves no tools; say so rather than "none". */
+const assertConnectorsSignedIn = (status: unknown): void => {
+  const data =
+    isRecord(status) && Array.isArray(status.data) ? status.data : [];
+  const server = data.find(
+    (row) => isRecord(row) && row.name === CODEX_CONNECTORS_SERVER,
+  );
+  if (isRecord(server) && server.authStatus === "notLoggedIn") {
+    throw new Error(
+      "ChatGPT connectors are unavailable: not signed in to ChatGPT in Codex.",
+    );
+  }
+};
+
 const callResultOf = (raw: unknown): TProviderToolCallResult => {
   const result = isRecord(raw) ? raw : {};
   const content = Array.isArray(result.content)
     ? result.content.filter(isRecord)
     : [];
+  const note = connectorAuthNote(result);
   return {
-    content,
+    content:
+      note === null ? content : [...content, { type: "text", text: note }],
     ...(typeof result.isError === "boolean" ? { isError: result.isError } : {}),
     ...(isRecord(result.structuredContent)
       ? { structuredContent: result.structuredContent }
@@ -145,6 +188,7 @@ export const createCodexToolHost = (
         timeoutMs: opts.timeoutMs,
         signal: opts.signal,
       });
+      assertConnectorsSignedIn(status);
       return connectorToolsFromStatus(status).filter(
         (tool) => !isProviderToolDenied("codex", tool.name),
       );
@@ -172,7 +216,11 @@ export const createCodexToolHost = (
         );
         return callResultOf(result);
       } catch (error) {
-        if (isLimitError(error, opts.signal) || isTransportError(error)) {
+        if (
+          isLimitError(error, opts.signal) ||
+          isTransportError(error) ||
+          error instanceof CodexOutdatedError
+        ) {
           throw error;
         }
         return {
