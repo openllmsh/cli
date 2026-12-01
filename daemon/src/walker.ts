@@ -4727,7 +4727,8 @@ const walkPlan = async (
   // serve) and before the held final answer commits (it still runs when a final
   // 4xx is held). It is the ONE second dial of that hop; the decline happened
   // before anything was sent, so nothing is sent twice. A capture-owned
-  // terminal result returned out of the loop above, so it never reaches here.
+  // terminal from an earlier hop returned out of the loop above, so it never
+  // reaches here; one produced BY a come-back dial ends this loop at once.
   // Every declined hop gets its come-back, in chain order: the first to serve
   // (ok) wins; a hop whose come-back also fails does not end the loop. A non-ok
   // come-back response never commits mid-loop: the FIRST one is kept as a
@@ -4754,8 +4755,10 @@ const walkPlan = async (
     if (
       served !== HOP_CONTINUE &&
       served !== HOP_KIND_DECLINE &&
-      served.response.ok
+      (served.response.ok || served.captureOwned === true)
     ) {
+      // A capture-owned come-back may have sent upstream: never dial another
+      // hop for the same turn, so it commits even though it is not ok.
       if (heldFinal !== null) {
         void heldFinal.served.response.body?.cancel().catch(() => {});
         heldFinal = null;
