@@ -521,6 +521,9 @@ const awaitProducer = async (
   return Promise.race([
     producer.then((conn) => {
       settled = true;
+      // Answered in time: drop the deadline instead of leaving its timer
+      // armed (and the losing race branch pending) for the full window.
+      observerBudget.release();
       return conn;
     }),
     waitUntilExpired(observerBudget).then((): TDaemonProviderConnection => {

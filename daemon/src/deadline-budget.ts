@@ -28,14 +28,23 @@ export type TDeadlineBudgetScheduler = (
   delayMs: number,
 ) => ReturnType<typeof setTimeout>;
 
+/** Cancels what {@link TDeadlineBudgetScheduler} scheduled; always paired
+ *  with it, so an injected scheduler's handles never reach `clearTimeout`. */
+export type TDeadlineBudgetCanceller = (
+  handle: ReturnType<typeof setTimeout>,
+) => void;
+
 export type TDeadlineBudgetDeps = {
   readonly nowMs?: () => number;
   readonly schedule?: TDeadlineBudgetScheduler;
+  readonly cancel?: TDeadlineBudgetCanceller;
 };
 
 export type TDeadlineTimebase = {
   readonly nowMs: () => number;
   readonly schedule: TDeadlineBudgetScheduler;
+  /** Defaults to `clearTimeout`, right for real-timer handles. */
+  readonly cancel?: TDeadlineBudgetCanceller;
 };
 
 const defaultSchedule: TDeadlineBudgetScheduler = (
@@ -43,12 +52,16 @@ const defaultSchedule: TDeadlineBudgetScheduler = (
   delayMs: number,
 ): ReturnType<typeof setTimeout> => setTimeout(callback, delayMs);
 
+const defaultCancel: TDeadlineBudgetCanceller = (handle): void =>
+  clearTimeout(handle);
+
 /** Build a deadline clock/scheduler pair (production defaults: performance.now + setTimeout). */
 export const createDeadlineTimebase = (
   deps: TDeadlineBudgetDeps = {},
 ): TDeadlineTimebase => ({
   nowMs: deps.nowMs ?? ((): number => performance.now()),
   schedule: deps.schedule ?? defaultSchedule,
+  cancel: deps.cancel ?? defaultCancel,
 });
 
 /** The production timebase every budget uses unless `deps` override it. */
@@ -68,6 +81,9 @@ export const createDeadlineBudget = (
   const nowMs = deps?.nowMs ?? defaultDeadlineTimebase.nowMs;
   const schedule: TDeadlineBudgetScheduler =
     deps?.schedule ?? defaultDeadlineTimebase.schedule;
+  // A custom scheduler without its own canceller falls back to clearTimeout,
+  // exactly as before for real-timer handles.
+  const cancel: TDeadlineBudgetCanceller = deps?.cancel ?? defaultCancel;
   const cap = Math.max(0, durationMs);
   const expiresAt = nowMs() + cap;
   const ac = new AbortController();
@@ -82,7 +98,7 @@ export const createDeadlineBudget = (
   const abortFromDeadline = (): void => {
     parent?.removeEventListener("abort", abortFromDeadline);
     if (timer !== null) {
-      clearTimeout(timer);
+      cancel(timer);
       timer = null;
     }
     if (!ac.signal.aborted) ac.abort();
@@ -103,6 +119,7 @@ export const createDeadlineBudget = (
   const childDeps: TDeadlineBudgetDeps = {
     nowMs,
     schedule,
+    cancel,
   };
   const budget: TDeadlineBudget = {
     signal: ac.signal,
