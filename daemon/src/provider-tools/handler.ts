@@ -210,10 +210,8 @@ const handleList = async (
       "That account is not signed in here.",
     );
   }
-  const signal = AbortSignal.any([
-    req.signal,
-    AbortSignal.timeout(deps.ceilingMs),
-  ]);
+  const timeout = AbortSignal.timeout(deps.ceilingMs);
+  const signal = AbortSignal.any([req.signal, timeout]);
   try {
     const key = await listingKey(host, account);
     const cached = listingCache.get(key);
@@ -221,10 +219,24 @@ const handleList = async (
     if (cached !== undefined && Date.now() - cached.at < deps.listingTtlMs) {
       tools = cached.tools;
     } else {
-      const listed = await host.list(account, {
-        signal,
-        timeoutMs: deps.ceilingMs,
-      });
+      // Raced against the ceiling: a host that ignores the signal must not
+      // hold the listing open forever.
+      const listed = await new Promise<ReadonlyArray<TProviderToolDescriptor>>(
+        (resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("The listing was aborted.")),
+            { once: true },
+          );
+          // `.then`, never `resolve(promise)`: that would lock this promise to
+          // the host's and the abort above could no longer settle it.
+          Promise.resolve()
+            .then(() =>
+              host.list(account, { signal, timeoutMs: deps.ceilingMs }),
+            )
+            .then(resolve, reject);
+        },
+      );
       tools = listed.filter((t) => !isProviderToolDenied(provider, t.name));
       // An empty listing is a miss (the switch not taking, a transient
       // failure), never remembered for the TTL.
@@ -253,6 +265,12 @@ const handleList = async (
         error: error instanceof Error ? error.message : String(error),
       },
     );
+    if (timeout.aborted) {
+      return errorResponse(
+        "provider_tool_timeout",
+        "The listing did not finish in time.",
+      );
+    }
     return errorResponse("provider_tool_unavailable", "The listing failed.");
   }
 };
@@ -376,12 +394,17 @@ const handleCall = async (
         if (!closed)
           controller.enqueue(encoder.encode(PROVIDER_TOOL_SSE_KEEPALIVE));
       }, deps.keepaliveMs);
-      host
-        .call(account, call.tool, call.arguments, {
-          signal,
-          timeoutMs: deps.ceilingMs,
-          holdSlot: (finished) => abandoned.push(finished),
-        })
+      // A host that throws before returning a promise is a failed call too:
+      // it must answer an error event and free the slot, not strand both.
+      new Promise<TProviderToolCallResult>((resolve) => {
+        resolve(
+          host.call(account, call.tool, call.arguments, {
+            signal,
+            timeoutMs: deps.ceilingMs,
+            holdSlot: (finished) => abandoned.push(finished),
+          }),
+        );
+      })
         .then((result: TProviderToolCallResult) =>
           finish(sseEvent("result", result)),
         )
