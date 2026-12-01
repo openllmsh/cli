@@ -79,8 +79,8 @@ import {
   withTeamGrant,
 } from "./team-request-context";
 import {
-  beginServedTunnel,
-  canServeTunnel,
+  acquireServedTunnel,
+  canAdmitServedTunnel,
   endServedTunnel,
 } from "./tunnel-capacity";
 
@@ -442,7 +442,9 @@ const isTeamProviderToolOpen = (open: {
   open.headers?.hop_grant !== undefined;
 
 /**
- * Admission remains daemon-owned so concurrent mux tunnels share one cap. A
+ * Admission remains daemon-owned so concurrent mux tunnels share one cap. An
+ * inference OPEN past the cap is admitted to wait its turn
+ * (`acquireServedTunnel`); only a full queue refuses it here. A
  * provider-tool surface is refused for a team BEFORE any slot is taken and
  * counts against its own limit, never inference's served-tunnel slots.
  */
@@ -453,7 +455,7 @@ export const admitMuxTunnel = (
     if (isTeamProviderToolOpen(open)) return "unauthorized";
     return canBeginProviderToolCall() ? null : "tunnel_busy";
   }
-  return canServeTunnel() ? null : "tunnel_busy";
+  return canAdmitServedTunnel() ? null : "tunnel_busy";
 };
 
 /**
@@ -556,7 +558,16 @@ export const createMuxTunnelServer =
     ): ReturnType<TTunnelDispatch> =>
       withClaimArrival({ kind: "team" }, () => dispatch(request));
     const startedAt = Date.now();
-    const servingInflight = beginServedTunnel();
+    // Past capacity this waits for a slot; it never ran when it gives up.
+    const servingInflight = await acquireServedTunnel(signal);
+    if (servingInflight === null) {
+      if (!signal.aborted) {
+        logWarn("tunnel", "Served-tunnel queue refused a request.", {
+          surface: open.surface,
+        });
+      }
+      throw new StreamResetError("tunnel_busy", "served_tunnel_busy");
+    }
     beginRequest();
     let completed = false;
     const complete = (): void => {

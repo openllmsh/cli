@@ -1310,6 +1310,16 @@ export const closeChannelFromRelay = (frame: {
   }
   const record = channels.get(frame.channel_id);
   if (record === undefined) return;
+  // A close with streams still live cut requests off (relay overload, a
+  // consumer gone): log it so a "stream reset" failure has a cause.
+  const liveStreams = record.channel.openStreamCount();
+  if (liveStreams > 0) {
+    logWarn("mux-host", "relay closed a channel with live streams", {
+      channelId: frame.channel_id,
+      reason: frame.reason ?? null,
+      liveStreams,
+    });
+  }
   channels.delete(frame.channel_id);
   record.sink = null;
   record.channel.close(frame.reason ?? "peer_gone");
