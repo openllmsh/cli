@@ -15,8 +15,8 @@ import {
   constants as fsConstants,
   fstatSync,
   mkdirSync,
-  openSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -304,8 +304,13 @@ const releaseDir = (dir: string, abandoned: readonly Promise<void>[]): void => {
 /** The most of a saved page that is handed back. */
 export const ARTIFACT_PAGE_MAX_BYTES = 16 * 1024 * 1024;
 
-/** `file`'s text when it is a regular file under the daemon temp dir, within the cap. */
-const readSavedPage = (file: string): string | null => {
+/**
+ * `file`'s text when it is a regular file under the daemon temp dir, within
+ * the cap, written since `since` (ms). Only a file this read just saved
+ * qualifies: a path that page content merely mentions — another call's
+ * earlier file — is never handed back.
+ */
+const readSavedPage = (file: string, since: number): string | null => {
   try {
     const real = realpathSync(file);
     const root = realpathSync(daemonTempDir());
@@ -319,6 +324,7 @@ const readSavedPage = (file: string): string | null => {
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.size > ARTIFACT_PAGE_MAX_BYTES) return null;
+      if (stat.mtimeMs < since) return null;
       return readFileSync(fd, "utf8");
     } finally {
       closeSync(fd);
@@ -351,11 +357,11 @@ const reportedPaths = (value: unknown, out: string[], depth = 0): void => {
  * `prompt` and `page` (Claude Code 2.1.333 refuses `out_dir`), so the adapter
  * never chooses where it saves.
  */
-const savedPageOf = (result: unknown): string | null => {
+const savedPageOf = (result: unknown, since: number): string | null => {
   const paths: string[] = [];
   reportedPaths(result, paths);
   for (const path of paths) {
-    const page = readSavedPage(path);
+    const page = readSavedPage(path, since);
     if (page !== null) return page;
   }
   return null;
@@ -370,12 +376,14 @@ export const withArtifactRead = async <T>(
   args: Record<string, unknown>,
   run: (adapted: Record<string, unknown>) => Promise<T>,
 ): Promise<{ readonly result: T; readonly page: string | null }> => {
+  // Filesystem mtimes can be coarser than the clock: allow one second.
+  const startedAt = Date.now() - 1_000;
   const result = await run(
     Object.fromEntries(
       Object.entries(args).filter(([key]) => READ_ARGUMENTS.has(key)),
     ),
   );
-  return { result, page: savedPageOf(result) };
+  return { result, page: savedPageOf(result, startedAt) };
 };
 
 const STALE_REFUSAL =
