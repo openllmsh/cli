@@ -41,9 +41,10 @@ import { autoUpdateEnabled } from "./auto-update-pref";
 import type { TCliProvider } from "./cli-paths";
 import { DEFAULT_ACCOUNT_INDEX } from "./cli-paths";
 import { getCloudState } from "./config";
-import type { TDeadlineBudget } from "./deadline-budget";
+import type { TDeadlineBudget, TDeadlineTimebase } from "./deadline-budget";
 import {
   createDeadlineBudget,
+  defaultDeadlineTimebase,
   timeoutCallbackLatenessMs,
   waitUntilExpired,
 } from "./deadline-budget";
@@ -491,6 +492,18 @@ const statusFailure = (slug: string): TDaemonProviderConnection => {
   };
 };
 
+/**
+ * Clock + scheduler behind the per-slug status deadlines (owner and observer).
+ * Production uses {@link defaultDeadlineTimebase}; tests drive it with
+ * {@link setStatusTimebase} instead of patching `globalThis.setTimeout`, which
+ * would also capture every other timer in a shared test worker.
+ */
+let statusTimebase: TDeadlineTimebase = defaultDeadlineTimebase;
+
+export const setStatusTimebase = (timebase?: TDeadlineTimebase): void => {
+  statusTimebase = timebase ?? defaultDeadlineTimebase;
+};
+
 const awaitProducer = async (
   slug: string,
   producer: Promise<TDaemonProviderConnection>,
@@ -499,7 +512,8 @@ const awaitProducer = async (
   joined = false,
 ): Promise<TDaemonProviderConnection> => {
   const observerBudget =
-    ownerBudget ?? createDeadlineBudget(DELEGATE_STATUS_TIMEOUT_MS);
+    ownerBudget ??
+    createDeadlineBudget(DELEGATE_STATUS_TIMEOUT_MS, undefined, statusTimebase);
   const observerStartedWall = Date.now();
   const timerArmedAtMs = performance.now();
   const observerDelayMs = observerBudget.remainingMs();
@@ -580,7 +594,11 @@ const boundedDelegateStatus = async (
     if (probeBackoffBlocks(slug, options?.force === true)) {
       return overlayUnknownObservation(slug);
     }
-    const ownerBudget = createDeadlineBudget(DELEGATE_STATUS_TIMEOUT_MS);
+    const ownerBudget = createDeadlineBudget(
+      DELEGATE_STATUS_TIMEOUT_MS,
+      undefined,
+      statusTimebase,
+    );
     let abandoned = false;
     const producer: Promise<TDaemonProviderConnection> = status(
       ownerBudget.signal,
