@@ -36,7 +36,21 @@ const ARTIFACT_ARGUMENTS: ReadonlySet<string> = new Set([
   "label",
   "url",
   "pin",
+  "prompt",
+  "limit",
+  "scope",
+  "page_token",
 ]);
+
+/**
+ * The actions a caller may run. `publish` sends the page as `content`; `read`
+ * and `list` take none. `read` is what lets a later publish to the same URL
+ * through: the host refuses to update an artifact its session has not read
+ * since the version it last saw. Destructive or account-wide actions
+ * (`delete`, `pin`, `unpin`) stay local-only.
+ */
+const ARTIFACT_ACTIONS = ["publish", "read", "list"] as const;
+const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
 
 /** Key names that would carry a caller-chosen path, wherever they nest. */
 const PATH_KEYS: ReadonlySet<string> = new Set([
@@ -113,13 +127,20 @@ export const artifactRefusal = (
   if (nested !== null) {
     return refuse(`A path is never taken from the caller ("${nested}").`);
   }
+  const action = args.action ?? "publish";
+  if (
+    typeof action !== "string" ||
+    !(ARTIFACT_ACTIONS as readonly string[]).includes(action)
+  ) {
+    return refuse(`"action" must be one of ${ARTIFACT_ACTIONS.join(", ")}.`);
+  }
+  if (READ_ONLY_ACTIONS.has(action)) {
+    return args.content === undefined
+      ? null
+      : refuse(`"${action}" takes no "content".`);
+  }
   if (typeof args.content !== "string") {
     return refuse('Send the page as "content", a string.');
-  }
-  // A page is only ever published here; list/read/delete/pin act on the
-  // owner's other artifacts and take no `content`.
-  if (args.action !== undefined && args.action !== "publish") {
-    return refuse('"action" must be "publish" when given.');
   }
   return null;
 };
@@ -153,16 +174,20 @@ export const artifactInputSchema = (
       ...kept,
       action: {
         type: "string",
-        enum: ["publish"],
-        description: "Only publish is available.",
+        enum: [...ARTIFACT_ACTIONS],
+        description:
+          "publish (the default) sends the page as content; read and list take none. Read an artifact before publishing an update to its url.",
       },
-      content: { type: "string", description: "The page, as HTML." },
+      content: {
+        type: "string",
+        description: "The page, as HTML. Required for publish.",
+      },
       filename: {
         type: "string",
         description: "A bare file name for the page, e.g. page.html.",
       },
     },
-    required: [...new Set([...required, "content"])],
+    required,
     additionalProperties: false,
   };
 };
