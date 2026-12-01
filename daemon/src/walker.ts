@@ -4729,7 +4729,14 @@ const walkPlan = async (
   // before anything was sent, so nothing is sent twice. A capture-owned
   // terminal result returned out of the loop above, so it never reaches here.
   // Every declined hop gets its come-back, in chain order: the first to serve
-  // wins; a hop whose come-back also fails does not end the loop.
+  // (ok) wins; a hop whose come-back also fails does not end the loop. A non-ok
+  // come-back response never commits mid-loop: the FIRST one is kept as a
+  // fallback (answered after the held answers, before the generic tail) so a
+  // failing early hop cannot starve a later declined hop of its come-back.
+  let keptComeBackError: {
+    readonly hop: (typeof kindDeclines)[number]["hop"];
+    readonly served: THopServed;
+  } | null = null;
   const comeBackFailed: Array<(typeof kindDeclines)[number]> = [];
   for (const decline of kindDeclines) {
     if (args.req.signal.aborted) break;
@@ -4747,7 +4754,7 @@ const walkPlan = async (
     if (
       served !== HOP_CONTINUE &&
       served !== HOP_KIND_DECLINE &&
-      (served.response.ok || (heldFinal === null && heldLaterTerminal === null))
+      served.response.ok
     ) {
       if (heldFinal !== null) {
         void heldFinal.served.response.body?.cancel().catch(() => {});
@@ -4756,6 +4763,10 @@ const walkPlan = async (
       if (heldLaterTerminal !== null) {
         void heldLaterTerminal.response.body?.cancel().catch(() => {});
         heldLaterTerminal = null;
+      }
+      if (keptComeBackError !== null) {
+        void keptComeBackError.served.response.body?.cancel().catch(() => {});
+        keptComeBackError = null;
       }
       // Hops that failed their come-back before this one keep their trail note.
       for (const failed of comeBackFailed) {
@@ -4767,10 +4778,19 @@ const walkPlan = async (
       }
       return commitSubscriptionServe(decline.hop, served);
     }
-    // A non-ok come-back response is discarded when a held answer is returned
-    // instead: release its upstream body (best effort).
+    // A non-ok come-back response: the first is kept as a fallback when
+    // nothing else is held; any other is discarded, so release its upstream
+    // body (best effort).
     if (served !== HOP_CONTINUE && served !== HOP_KIND_DECLINE) {
-      void served.response.body?.cancel().catch(() => {});
+      if (
+        keptComeBackError === null &&
+        heldFinal === null &&
+        heldLaterTerminal === null
+      ) {
+        keptComeBackError = { hop: decline.hop, served };
+      } else {
+        void served.response.body?.cancel().catch(() => {});
+      }
     }
     // The walk reports exactly one error row per failed come-back (the dial's
     // own when it wrote one, else the decline note).
@@ -4795,6 +4815,12 @@ const walkPlan = async (
     return withHopTrailHeaders(
       heldLaterTerminal.response,
       heldLaterTerminal.hop,
+    );
+  }
+  if (keptComeBackError !== null) {
+    return commitSubscriptionServe(
+      keptComeBackError.hop,
+      keptComeBackError.served,
     );
   }
   // An explicit selection refused a kind and nothing else failed or served:
