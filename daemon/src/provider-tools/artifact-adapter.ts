@@ -14,13 +14,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { daemonTempDir } from "../sandbox/working-set/base";
 
 /**
@@ -205,7 +206,7 @@ const safeFileName = (raw: unknown): string => {
 };
 
 /** The private root: `<daemon temp>/artifact`, 0700. */
-const artifactRoot = (): string => {
+export const artifactRoot = (): string => {
   const root = join(daemonTempDir(), "artifact");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   return root;
@@ -223,7 +224,7 @@ export const sweepStaleArtifactDirs = (now: number = Date.now()): void => {
   try {
     root = artifactRoot();
     for (const name of readdirSync(root)) {
-      if (!name.startsWith("publish-")) continue;
+      if (!name.startsWith("publish-") && !name.startsWith("read-")) continue;
       const dir = join(root, name);
       try {
         if (now - statSync(dir).mtimeMs > STALE_ARTIFACT_DIR_MS) {
@@ -261,20 +262,122 @@ export const withArtifactFile = async <T>(
     writeFileSync(file, content, { mode: 0o600 });
     return await run({ action: "publish", ...rest, file_path: file });
   } finally {
-    const remove = (): void => rmSync(dir, { recursive: true, force: true });
-    if (abandoned.length === 0) remove();
-    else {
-      // The child may still be publishing: keep the file until it answers,
-      // for a bounded grace.
-      const grace = setTimeout(remove, ARTIFACT_DIR_GRACE_MS);
-      grace.unref?.();
-      void Promise.all(abandoned).then(() => {
-        clearTimeout(grace);
-        remove();
-      });
-    }
+    releaseDir(dir, abandoned);
   }
 };
+
+/**
+ * Remove `dir` once nothing can still use it: at once, or, when the child may
+ * still be running an abandoned call, when it answers (bounded by a grace).
+ */
+const releaseDir = (dir: string, abandoned: readonly Promise<void>[]): void => {
+  const remove = (): void => rmSync(dir, { recursive: true, force: true });
+  if (abandoned.length === 0) {
+    remove();
+    return;
+  }
+  const grace = setTimeout(remove, ARTIFACT_DIR_GRACE_MS);
+  grace.unref?.();
+  void Promise.all(abandoned).then(() => {
+    clearTimeout(grace);
+    remove();
+  });
+};
+
+/** The most of a saved page that is handed back. */
+export const ARTIFACT_PAGE_MAX_BYTES = 16 * 1024 * 1024;
+
+/** `file`'s text when it is a regular file under the daemon temp dir, within the cap. */
+const readSavedPage = (file: string): string | null => {
+  try {
+    const real = realpathSync(file);
+    const root = realpathSync(daemonTempDir());
+    if (!real.startsWith(root + sep)) return null;
+    const stat = statSync(real);
+    if (!stat.isFile() || stat.size > ARTIFACT_PAGE_MAX_BYTES) return null;
+    return readFileSync(real, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+const ABSOLUTE_PATH = /(?:^|[\s"'`(=:])(\/[^\s"'`)<>]+)/g;
+
+/** Absolute paths a result's strings name (the host says where it saved a page). */
+const reportedPaths = (value: unknown, out: string[], depth = 0): void => {
+  if (depth > WALK_DEPTH_CAP) return;
+  if (typeof value === "string") {
+    for (const match of value.matchAll(ABSOLUTE_PATH)) {
+      const path = match[1]?.replace(/[.,;]+$/, "");
+      if (path !== undefined) out.push(path);
+    }
+  } else if (Array.isArray(value)) {
+    for (const v of value) reportedPaths(v, out, depth + 1);
+  } else if (typeof value === "object" && value !== null) {
+    for (const v of Object.values(value)) reportedPaths(v, out, depth + 1);
+  }
+};
+
+/**
+ * The page a `read` saved: a file in the private `out_dir` the adapter handed
+ * the tool, else a path the result names that sits under the daemon temp dir.
+ * Never a file anywhere else.
+ */
+const savedPageOf = (dir: string, result: unknown): string | null => {
+  try {
+    for (const name of readdirSync(dir).sort()) {
+      const page = readSavedPage(join(dir, name));
+      if (page !== null) return page;
+    }
+  } catch {
+    // no directory: fall through to the reported paths
+  }
+  const paths: string[] = [];
+  reportedPaths(result, paths);
+  for (const path of paths) {
+    const page = readSavedPage(path);
+    if (page !== null) return page;
+  }
+  return null;
+};
+
+/**
+ * Run a `read` with the tool's output directory set to a fresh private one (a
+ * caller can never pass `out_dir`), then hand back the page the host saved
+ * there so the remote caller gets it inline, not a local file name. The
+ * directory is removed however the call ends.
+ */
+export const withArtifactRead = async <T>(
+  args: Record<string, unknown>,
+  run: (adapted: Record<string, unknown>) => Promise<T>,
+  abandoned: readonly Promise<void>[] = [],
+): Promise<{ readonly result: T; readonly page: string | null }> => {
+  sweepStaleArtifactDirs();
+  const dir = mkdtempSync(join(artifactRoot(), "read-"));
+  try {
+    const result = await run({ ...args, out_dir: dir });
+    return { result, page: savedPageOf(dir, result) };
+  } finally {
+    releaseDir(dir, abandoned);
+  }
+};
+
+const STALE_REFUSAL =
+  /\b(not|n't|never)\b[^.\n]{0,60}\b(read|viewed|fetched|seen)\b|\b(stale|outdated|newer|older)\b/i;
+
+/**
+ * Whether the host refused a publish because this session has not read the
+ * artifact's latest version. The wording is the host's, so it is matched
+ * loosely ("has not read", "not viewed", "stale", "newer version").
+ */
+export const isStaleArtifactRefusal = (result: {
+  readonly isError?: boolean;
+  readonly content: ReadonlyArray<Record<string, unknown>>;
+}): boolean =>
+  result.isError === true &&
+  result.content.some(
+    (part) => typeof part.text === "string" && STALE_REFUSAL.test(part.text),
+  );
 
 /** Result keys that name a local file or directory (matched by name, wherever they nest). */
 const PATH_RESULT_KEY =

@@ -22,8 +22,10 @@ import { cliVersion } from "../delegation/spawn";
 import {
   artifactInputSchema,
   artifactRefusal,
+  isStaleArtifactRefusal,
   scrubArtifactResult,
   withArtifactFile,
+  withArtifactRead,
 } from "./artifact-adapter";
 import type { ClaudeMcpServeSession } from "./claude-mcp-serve";
 import { claudeMcpServeSession } from "./claude-mcp-serve";
@@ -42,6 +44,20 @@ const callResultOf = (raw: unknown): TProviderToolCallResult => {
       : {}),
   };
 };
+
+/** How long a listing without Artifact is trusted before a listing re-asks the child. */
+const LISTING_REFRESH_MS = 30_000;
+
+const NOT_AVAILABLE_ARTIFACT =
+  '"Artifact" is not available here. It needs a claude.ai subscription login (Pro, Max, Team or Enterprise) with artifacts enabled for the account; API-key, cloud-provider and zero-data-retention sessions cannot publish.';
+
+const STALE_ARTIFACT_MESSAGE = (url: string): string =>
+  `The artifact ${url} changed since it was last read here, and it could not be refreshed automatically. Read it (action "read") and publish again.`;
+
+const errorText = (text: string): TProviderToolCallResult => ({
+  content: [{ type: "text", text }],
+  isError: true,
+});
 
 export type TClaudeToolHostDeps = {
   readonly session: (account: TProviderToolAccount) => ClaudeMcpServeSession;
@@ -68,7 +84,13 @@ export const createClaudeToolHost = (
       account: TProviderToolAccount,
       opts: TProviderToolCallOptions,
     ): Promise<ReadonlyArray<TProviderToolDescriptor>> => {
-      const listed = await deps.session(account).listTools(opts);
+      const session = deps.session(account);
+      let listed = await session.listTools(opts);
+      // The child lists its tools once at the handshake; Artifact can appear
+      // later (org policy loads late), so a listing without it asks again.
+      if (!listed.some((t) => t.name === "Artifact")) {
+        listed = await session.refreshTools(opts, LISTING_REFRESH_MS);
+      }
       const out: TProviderToolDescriptor[] = [];
       for (const tool of listed) {
         const name = typeof tool.name === "string" ? tool.name : "";
@@ -108,16 +130,19 @@ export const createClaudeToolHost = (
       }
       const session = deps.session(account);
       // A tool the child does not list is missing (e.g. Artifact when the
-      // switch stopped working), never called blind.
-      const listed = await session.listTools(opts);
+      // switch stopped working), never called blind. The list is frozen at the
+      // handshake, so a known tool that is missing is looked for once more.
+      let listed = await session.listTools(opts);
       if (!listed.some((t) => t.name === tool)) {
-        return {
-          content: [{ type: "text", text: `"${tool}" is not available here.` }],
-          isError: true,
-        };
+        listed = await session.refreshTools(opts);
       }
-      // Only `Artifact` is adapted (content -> a private file); every other
-      // tool's arguments go through as the caller sent them.
+      if (!listed.some((t) => t.name === tool)) {
+        return errorText(
+          tool === "Artifact"
+            ? NOT_AVAILABLE_ARTIFACT
+            : `"${tool}" is not available here.`,
+        );
+      }
       const abandoned: Promise<void>[] = [];
       const callOpts = {
         ...opts,
@@ -126,16 +151,60 @@ export const createClaudeToolHost = (
           opts.holdSlot?.(finished);
         },
       };
-      const raw =
-        tool === "Artifact"
-          ? await withArtifactFile(
-              args,
-              (adapted) => session.callTool(tool, adapted, callOpts),
-              abandoned,
-            )
-          : await session.callTool(tool, args, callOpts);
-      const result = callResultOf(raw);
-      return tool === "Artifact" ? scrubArtifactResult(result) : result;
+      if (tool !== "Artifact") {
+        return callResultOf(await session.callTool(tool, args, callOpts));
+      }
+      // Only `Artifact` is adapted (content -> a private file, read -> a
+      // private out_dir); every other tool's arguments go as the caller sent.
+      const publish = async (): Promise<TProviderToolCallResult> =>
+        callResultOf(
+          await withArtifactFile(
+            args,
+            (adapted) => session.callTool(tool, adapted, callOpts),
+            abandoned,
+          ),
+        );
+      const read = async (
+        url: string,
+      ): Promise<{ result: TProviderToolCallResult; page: string | null }> => {
+        const { result, page } = await withArtifactRead(
+          { action: "read", url },
+          (adapted) => session.callTool(tool, adapted, callOpts),
+          abandoned,
+        );
+        return { result: callResultOf(result), page };
+      };
+      if (args.action === "read" && typeof args.url === "string") {
+        // The host may save the page to a file and only name it: inline it.
+        const { result, page } = await read(args.url);
+        const scrubbed = scrubArtifactResult(result);
+        return page === null || result.isError === true
+          ? scrubbed
+          : {
+              ...scrubbed,
+              content: [...scrubbed.content, { type: "text", text: page }],
+            };
+      }
+      let result = await publish();
+      const url = args.url;
+      if (
+        typeof url === "string" &&
+        (args.action ?? "publish") === "publish" &&
+        isStaleArtifactRefusal(result)
+      ) {
+        // The session never read (or lost, with its retired child) the latest
+        // version: read it on this child, then publish once more. The caller's
+        // own request is to publish this content to this url; never `force`.
+        const refreshed = await read(url);
+        if (refreshed.result.isError === true) {
+          return errorText(STALE_ARTIFACT_MESSAGE(url));
+        }
+        result = await publish();
+        if (isStaleArtifactRefusal(result)) {
+          return errorText(STALE_ARTIFACT_MESSAGE(url));
+        }
+      }
+      return scrubArtifactResult(result);
     },
   };
 };

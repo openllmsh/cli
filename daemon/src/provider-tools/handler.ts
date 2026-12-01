@@ -27,6 +27,7 @@ import {
   PROVIDER_TOOL_CALL_MAX_BYTES,
   PROVIDER_TOOL_DAEMON_CEILING_MS,
   PROVIDER_TOOL_KEEPALIVE_MS,
+  PROVIDER_TOOL_RESULT_MAX_BYTES,
   PROVIDER_TOOL_SSE_KEEPALIVE,
   ProviderToolCallRequest,
   ProviderToolsListRequest,
@@ -239,8 +240,14 @@ const handleList = async (
       );
       tools = listed.filter((t) => !isProviderToolDenied(provider, t.name));
       // An empty listing is a miss (the switch not taking, a transient
-      // failure), never remembered for the TTL.
-      if (tools.length > 0) listingCache.set(key, { at: Date.now(), tools });
+      // failure), never remembered for the TTL. Neither is a Claude listing
+      // without Artifact: org policy can load after the child started, and a
+      // 10-minute memory of its absence would hide the tool once it appears.
+      const transient =
+        provider === "claude" && !tools.some((t) => t.name === "Artifact");
+      if (tools.length > 0 && !transient) {
+        listingCache.set(key, { at: Date.now(), tools });
+      }
     }
     const accounts = signedInAccountHashes(provider);
     return new Response(
@@ -405,9 +412,17 @@ const handleCall = async (
           }),
         );
       })
-        .then((result: TProviderToolCallResult) =>
-          finish(sseEvent("result", result)),
-        )
+        .then((result: TProviderToolCallResult) => {
+          const chunk = sseEvent("result", result);
+          finish(
+            chunk.byteLength > PROVIDER_TOOL_RESULT_MAX_BYTES
+              ? sseEvent("error", {
+                  code: "provider_tool_unavailable",
+                  message: "The tool's result is larger than 16 MiB.",
+                } satisfies TProviderToolCallErrorEvent)
+              : chunk,
+          );
+        })
         .catch((error: unknown) => {
           const event: TProviderToolCallErrorEvent = timeout.aborted
             ? timeoutEvent

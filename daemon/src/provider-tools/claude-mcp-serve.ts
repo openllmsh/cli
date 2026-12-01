@@ -16,13 +16,15 @@
  * - argv goes through `sandboxSpawnArgs` with `probe: unwrapKeychainSpawn(
  *   "claude_code")`: the isolated login is keychain-backed, and a spawn
  *   outside the daemon's keychain wrapper risks a keychain prompt;
- * - cwd is a private directory under `daemonTempDir()` (the sandbox grants no
- *   `/tmp`), never the user's project;
+ * - cwd is the private artifact root under `daemonTempDir()` (the sandbox
+ *   grants no `/tmp`), never the user's project: the page file a publish hands
+ *   the tool lives under it, so the CLI never needs approval to read it;
+ * - `CLAUDE_CODE_ARTIFACT_AUTO_OPEN=0`: a remote call never opens a browser on
+ *   this machine;
  * - the child is reaped after an idle period and respawned on demand, and is
  *   never reaped while a call is in flight.
  */
 
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { awaitSharedWork } from "../await-signal";
 import type { TSupervisedChild } from "../child-supervisor";
@@ -33,12 +35,16 @@ import { cleanNativeSpawnEnv } from "../native-runtime/types";
 import { sandboxSpawnArgs } from "../sandbox/exec";
 import { unwrapKeychainSpawn } from "../sandbox/policy";
 import { daemonTempDir } from "../sandbox/working-set/base";
+import { artifactRoot } from "./artifact-adapter";
 
 /** The idle period after which the child is reaped (respawned on demand). */
 export const CLAUDE_MCP_SERVE_IDLE_MS = 5 * 60_000;
 
 /** The undocumented switch that turns the Artifact tools on for `mcp serve`. */
 export const CLAUDE_ARTIFACT_ENV = "CLAUDE_CODE_ARTIFACT";
+
+/** `0` keeps a publish from opening a browser tab on this machine. */
+export const CLAUDE_ARTIFACT_AUTO_OPEN_ENV = "CLAUDE_CODE_ARTIFACT_AUTO_OPEN";
 
 /** Never set on this child: it would cut the Artifact publish's network. */
 export const CLAUDE_DISABLE_TRAFFIC_ENV =
@@ -48,19 +54,19 @@ export const CLAUDE_DISABLE_TRAFFIC_ENV =
 export const claudeMcpServeEnv = (index: number): Record<string, string> => {
   const env = cleanNativeSpawnEnv(cliEnv("claude_code", index));
   env[CLAUDE_ARTIFACT_ENV] = "1";
+  env[CLAUDE_ARTIFACT_AUTO_OPEN_ENV] = "0";
   delete env[CLAUDE_DISABLE_TRAFFIC_ENV];
   return env;
 };
 
-/** The private working directory of the child, under the daemon temp dir. */
+/** The private working directory of the child: the artifact root. */
 export const claudeToolCwd = (): string => {
-  const dir = join(daemonTempDir(), "claude-tools");
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return artifactRoot();
   } catch {
     // The spawn reports the failure.
+    return join(daemonTempDir(), "artifact");
   }
-  return dir;
 };
 
 /** `[bin, "mcp", "serve"]` through the sandbox, unwrapped for the keychain. */
@@ -123,6 +129,7 @@ export class ClaudeMcpServeSession {
   private inflight = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private tools: ReadonlyArray<Record<string, unknown>> = [];
+  private toolsAt = 0;
   /** Aborts the session-owned handshake when the child is stopped. */
   private sessionAbort = new AbortController();
 
@@ -373,12 +380,7 @@ export class ClaudeMcpServeSession {
       const listed = (await this.rpc("tools/list", {}, handshake)) as {
         tools?: unknown;
       };
-      this.tools = Array.isArray(listed.tools)
-        ? listed.tools.filter(
-            (t): t is Record<string, unknown> =>
-              typeof t === "object" && t !== null,
-          )
-        : [];
+      this.setTools(listed);
     })();
     this.ready = ready;
     ready.catch((error: unknown) => {
@@ -411,6 +413,38 @@ export class ClaudeMcpServeSession {
       this.inflight -= 1;
       this.armIdle();
     }
+  }
+
+  /**
+   * Re-run `tools/list` on the running child. The list is read once at the
+   * handshake, but a tool can appear later (org policy loads late), so a call
+   * naming a known tool that is not listed re-lists once before refusing. A
+   * caller that polls passes `minAgeMs`: a list younger than that is reused.
+   */
+  async refreshTools(
+    options: TMcpRequestOptions,
+    minAgeMs = 0,
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    return this.withChild(options, async () => {
+      if (Date.now() - this.toolsAt < minAgeMs) return this.tools;
+      const owner = this.child;
+      const listed = (await this.rpc("tools/list", {}, options)) as {
+        tools?: unknown;
+      };
+      // A child retired meanwhile keeps nothing from the old listing.
+      if (this.child === owner) this.setTools(listed);
+      return this.tools;
+    });
+  }
+
+  private setTools(listed: { tools?: unknown }): void {
+    this.tools = Array.isArray(listed.tools)
+      ? listed.tools.filter(
+          (t): t is Record<string, unknown> =>
+            typeof t === "object" && t !== null,
+        )
+      : [];
+    this.toolsAt = Date.now();
   }
 
   /** The tools this child lists (Artifact only when the switch took). */
