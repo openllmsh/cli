@@ -13,14 +13,14 @@ import type { TCliRelease } from "./release-types";
 
 export const CLI_RELEASE: TCliRelease = {
   repo: "openllmsh/cli",
-  tag: "v2.10.42-alpha.1",
+  tag: "v2.10.42-alpha.2",
   targets: ["darwin-arm64", "linux-x64-baseline", "linux-arm64"],
   sha256: {
     "darwin-arm64":
-      "7d2383d3259abc71719011461d227e691fc72f09b2baa003ebcfdb9d51d002d4",
+      "c58336d1023711b4e2bed33acb79bf0cd0a2dc5b082a4d6e09d36ec462720e4a",
     "linux-x64-baseline":
-      "5d1524ee0b0ff680e3c08364bd07a908ebfdaacc75c6ddd6fa2fa5e378842de6",
+      "4502bc77ea366c409dbd317424cfc0790e5e088b4337c17620daee1473408f09",
     "linux-arm64":
-      "953034fd0ec03e38497c706502e306d3b1e5ce82c270b894aa76e435c52af3c8",
+      "3cd4c8d61b5c32e3972614514a0c2164a458498919ef6b88302e12b11cea8fb3",
   },
 };
