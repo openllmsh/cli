@@ -40,6 +40,7 @@ const ARTIFACT_ARGUMENTS: ReadonlySet<string> = new Set([
   "url",
   "pin",
   "prompt",
+  "page",
   "limit",
   "scope",
   "page_token",
@@ -319,19 +320,12 @@ const reportedPaths = (value: unknown, out: string[], depth = 0): void => {
 };
 
 /**
- * The page a `read` saved: a file in the private `out_dir` the adapter handed
- * the tool, else a path the result names that sits under the daemon temp dir.
- * Never a file anywhere else.
+ * The page a `read` saved, when the result names a file under the daemon's
+ * temp roots. Never a file anywhere else. The host's `read` takes only `url`,
+ * `prompt` and `page` (Claude Code 2.1.333 refuses `out_dir`), so the adapter
+ * never chooses where it saves.
  */
-const savedPageOf = (dir: string, result: unknown): string | null => {
-  try {
-    for (const name of readdirSync(dir).sort()) {
-      const page = readSavedPage(join(dir, name));
-      if (page !== null) return page;
-    }
-  } catch {
-    // no directory: fall through to the reported paths
-  }
+const savedPageOf = (result: unknown): string | null => {
   const paths: string[] = [];
   reportedPaths(result, paths);
   for (const path of paths) {
@@ -342,24 +336,16 @@ const savedPageOf = (dir: string, result: unknown): string | null => {
 };
 
 /**
- * Run a `read` with the tool's output directory set to a fresh private one (a
- * caller can never pass `out_dir`), then hand back the page the host saved
- * there so the remote caller gets it inline, not a local file name. The
- * directory is removed however the call ends.
+ * Run a `read` with the caller's own arguments, then hand back the page if the
+ * host saved it to a file under the daemon temp roots, so the remote caller
+ * gets it inline, not a local file name.
  */
 export const withArtifactRead = async <T>(
   args: Record<string, unknown>,
   run: (adapted: Record<string, unknown>) => Promise<T>,
-  abandoned: readonly Promise<void>[] = [],
 ): Promise<{ readonly result: T; readonly page: string | null }> => {
-  sweepStaleArtifactDirs();
-  const dir = mkdtempSync(join(artifactRoot(), "read-"));
-  try {
-    const result = await run({ ...args, out_dir: dir });
-    return { result, page: savedPageOf(dir, result) };
-  } finally {
-    releaseDir(dir, abandoned);
-  }
+  const result = await run(args);
+  return { result, page: savedPageOf(result) };
 };
 
 const STALE_REFUSAL =

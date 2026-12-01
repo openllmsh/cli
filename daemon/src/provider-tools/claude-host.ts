@@ -154,8 +154,8 @@ export const createClaudeToolHost = (
       if (tool !== "Artifact") {
         return callResultOf(await session.callTool(tool, args, callOpts));
       }
-      // Only `Artifact` is adapted (content -> a private file, read -> a
-      // private out_dir); every other tool's arguments go as the caller sent.
+      // Only `Artifact` is adapted (content -> a private file; a read's saved
+      // page is inlined); every other tool's arguments go as the caller sent.
       const publish = async (): Promise<TProviderToolCallResult> =>
         callResultOf(
           await withArtifactFile(
@@ -165,18 +165,16 @@ export const createClaudeToolHost = (
           ),
         );
       const read = async (
-        url: string,
+        readArgs: Record<string, unknown>,
       ): Promise<{ result: TProviderToolCallResult; page: string | null }> => {
-        const { result, page } = await withArtifactRead(
-          { action: "read", url },
-          (adapted) => session.callTool(tool, adapted, callOpts),
-          abandoned,
+        const { result, page } = await withArtifactRead(readArgs, (adapted) =>
+          session.callTool(tool, adapted, callOpts),
         );
         return { result: callResultOf(result), page };
       };
       if (args.action === "read" && typeof args.url === "string") {
         // The host may save the page to a file and only name it: inline it.
-        const { result, page } = await read(args.url);
+        const { result, page } = await read(args);
         const scrubbed = scrubArtifactResult(result);
         return page === null || result.isError === true
           ? scrubbed
@@ -195,7 +193,7 @@ export const createClaudeToolHost = (
         // The session never read (or lost, with its retired child) the latest
         // version: read it on this child, then publish once more. The caller's
         // own request is to publish this content to this url; never `force`.
-        const refreshed = await read(url);
+        const refreshed = await read({ action: "read", url });
         if (refreshed.result.isError === true) {
           return errorText(STALE_ARTIFACT_MESSAGE(url));
         }
