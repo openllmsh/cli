@@ -4728,14 +4728,17 @@ const walkPlan = async (
   // 4xx is held). It is the ONE second dial of that hop; the decline happened
   // before anything was sent, so nothing is sent twice. A capture-owned
   // terminal result returned out of the loop above, so it never reaches here.
-  const firstDecline = kindDeclines[0];
-  if (firstDecline !== undefined && !args.req.signal.aborted) {
+  // Every declined hop gets its come-back, in chain order: the first to serve
+  // wins; a hop whose come-back also fails does not end the loop.
+  const comeBackFailed: Array<(typeof kindDeclines)[number]> = [];
+  for (const decline of kindDeclines) {
+    if (args.req.signal.aborted) break;
     const rowsBefore = failureRows;
-    args = argsForHop(firstDecline.hop);
-    comeBackKey = hopKeyOf(firstDecline.hop);
+    args = argsForHop(decline.hop);
+    comeBackKey = hopKeyOf(decline.hop);
     let served: THopServed | THopContinue | THopKindDecline;
     try {
-      served = await serveSubscriptionAccounts(firstDecline.hop, true, {
+      served = await serveSubscriptionAccounts(decline.hop, true, {
         forceContextAttempt: false,
       });
     } finally {
@@ -4754,26 +4757,36 @@ const walkPlan = async (
         void heldLaterTerminal.response.body?.cancel().catch(() => {});
         heldLaterTerminal = null;
       }
-      return commitSubscriptionServe(firstDecline.hop, served);
+      // Hops that failed their come-back before this one keep their trail note.
+      for (const failed of comeBackFailed) {
+        hopTrail.push({
+          modelId: failed.hop.modelId,
+          provider: failed.hop.provider,
+          reason: failed.note,
+        });
+      }
+      return commitSubscriptionServe(decline.hop, served);
     }
     // A non-ok come-back response is discarded when a held answer is returned
     // instead: release its upstream body (best effort).
     if (served !== HOP_CONTINUE && served !== HOP_KIND_DECLINE) {
       void served.response.body?.cancel().catch(() => {});
     }
-    // The come-back also failed: the deferred notes join the trail, and the
-    // walk reports exactly one error row for it (the dial's own when it wrote
-    // one, else the decline note).
-    for (const entry of kindDeclines) {
-      hopTrail.push({
-        modelId: entry.hop.modelId,
-        provider: entry.hop.provider,
-        reason: entry.note,
-      });
-    }
+    // The walk reports exactly one error row per failed come-back (the dial's
+    // own when it wrote one, else the decline note).
     if (failureRows === rowsBefore) {
-      reportHopFailure(firstDecline.hop, firstDecline.note);
+      reportHopFailure(decline.hop, decline.note);
     }
+    comeBackFailed.push(decline);
+  }
+  // Every come-back failed (or the request aborted): the deferred notes join
+  // the trail.
+  for (const entry of kindDeclines) {
+    hopTrail.push({
+      modelId: entry.hop.modelId,
+      provider: entry.hop.provider,
+      reason: entry.note,
+    });
   }
   if (heldFinal !== null) {
     return commitSubscriptionServe(heldFinal.hop, heldFinal.served);
