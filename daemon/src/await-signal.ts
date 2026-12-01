@@ -13,6 +13,9 @@ export const awaitSharedWork = <T>(
   if (signal === undefined && timeoutMs === undefined) return work;
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted) {
+      // Still observe the shared work: if it rejects later with no other
+      // waiter, that must not become an unhandled rejection (a daemon crash).
+      work.catch(() => undefined);
       reject(new Error(`${label} aborted`));
       return;
     }

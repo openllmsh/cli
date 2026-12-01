@@ -672,8 +672,10 @@ class CodexAppServerClient {
     },
     options: TCodexRequestOptions = {},
   ): Promise<unknown> {
+    let usedThreadId: string | null = null;
     const dispatch = async (): Promise<unknown> => {
       const threadId = await this.toolThreadId(options);
+      usedThreadId = threadId;
       return this.toolRequest(
         "mcpServer/tool/call",
         { threadId, ...call },
@@ -684,8 +686,12 @@ class CodexAppServerClient {
       return await dispatch();
     } catch (error) {
       if (!isThreadGone(error)) throw error;
-      this.toolThread = null;
-      this.toolThreadValue = null;
+      // Drop the shared thread only if it is still the one that failed: a
+      // concurrent caller may already have replaced it with a healthy one.
+      if (this.toolThreadValue === usedThreadId) {
+        this.toolThread = null;
+        this.toolThreadValue = null;
+      }
       return dispatch();
     }
   }
