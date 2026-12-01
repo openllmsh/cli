@@ -64,7 +64,7 @@ import {
   createCaptureLoopbackProxyGuard,
   museCaptureProxyNoProxyHosts,
 } from "./capture-loopback-proxy-guard";
-import { museWebSearchModeOf } from "./muse-adapter";
+import { museApprovalChoiceOf, museWebSearchModeOf } from "./muse-adapter";
 import type { TMuseToolNameMap } from "./muse-mcp-server";
 import {
   isMuseNativeToolName,
@@ -1729,6 +1729,14 @@ export const runMuseNativeCapture = async (
     });
 
     const { session, callerToolNameMap } = sessionHandle;
+    // The overlay above may enable hosted search; the session's default
+    // approval handler denies it, so install the served-aware one.
+    session.onApproval((request) =>
+      museApprovalChoiceOf(
+        { request, nameMap: callerToolNameMap },
+        params.servedKinds,
+      ),
+    );
     const turn = await session.sendUserTurn(params.parts);
 
     // If the native turn ends (completed/cancelled/failed) BEFORE any capture
