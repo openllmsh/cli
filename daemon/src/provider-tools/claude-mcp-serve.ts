@@ -27,7 +27,7 @@
 
 import { join } from "node:path";
 import { awaitSharedWork } from "../await-signal";
-import type { TSupervisedChild } from "../child-supervisor";
+import type { TReapOutcome, TSupervisedChild } from "../child-supervisor";
 import { superviseSpawn } from "../child-supervisor";
 import { cliBin, cliEnv } from "../cli-paths";
 import { logWarn, safeDiagnosticMessage } from "../logger";
@@ -124,8 +124,12 @@ export class ClaudeMcpServeSession {
   private ready: Promise<void> | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, TPending>();
-  /** Calls given up on, by request id: settled on the child's answer or stop. */
-  private readonly abandonedCalls = new Map<number, () => void>();
+  /** Calls given up on, by request id, with the child that runs them: settled
+   *  on that child's answer, or once that child is confirmed gone. */
+  private readonly abandonedCalls = new Map<
+    number,
+    { readonly settle: () => void; readonly owner: TSupervisedChild | null }
+  >();
   private inflight = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private tools: ReadonlyArray<Record<string, unknown>> = [];
@@ -172,18 +176,32 @@ export class ClaudeMcpServeSession {
     // Callers are rejected at once, but what an abandoned call holds (a slot,
     // a temp dir the child may still read) is released only once the child is
     // confirmed gone: never while termination is merely under way.
-    this.failPending(new Error("claude mcp serve stopped"), false);
-    if (child !== null) await child.terminate().catch(() => {});
-    this.settleAbandoned();
+    this.failPending(new Error("claude mcp serve stopped"));
+    await this.retire(child);
   }
 
-  private settleAbandoned(): void {
-    for (const settle of this.abandonedCalls.values()) settle();
-    this.abandonedCalls.clear();
+  /**
+   * Terminate `child` and release what its abandoned calls hold only once it
+   * is confirmed gone (an unconfirmed reap waits for the supervisor's release).
+   * A replacement child's abandoned calls are never touched.
+   */
+  private async retire(child: TSupervisedChild | null): Promise<void> {
+    if (child !== null) {
+      const outcome = await child
+        .terminate()
+        .catch((): TReapOutcome => "reap_unconfirmed");
+      if (outcome === "reap_unconfirmed") {
+        await child.whenReleased.catch(() => {});
+      }
+    }
+    for (const [id, entry] of this.abandonedCalls) {
+      if (entry.owner !== child) continue;
+      this.abandonedCalls.delete(id);
+      entry.settle();
+    }
   }
 
-  private failPending(error: Error, settleAbandoned = true): void {
-    if (settleAbandoned) this.settleAbandoned();
+  private failPending(error: Error): void {
     for (const [, entry] of this.pending) entry.reject(error);
     this.pending.clear();
   }
@@ -237,11 +255,8 @@ export class ClaudeMcpServeSession {
         this.ready = null;
         // What an abandoned call holds is released only once the child is
         // confirmed gone, as in `stop()`.
-        this.failPending(new Error("claude mcp serve exited"), false);
-        void child
-          .terminate()
-          .catch(() => {})
-          .then(() => this.settleAbandoned());
+        this.failPending(new Error("claude mcp serve exited"));
+        void this.retire(child);
       }
     }
   }
@@ -249,10 +264,10 @@ export class ClaudeMcpServeSession {
   private route(message: Record<string, unknown>): void {
     const id = message.id;
     if (typeof id !== "number" || message.method !== undefined) return;
-    const settle = this.abandonedCalls.get(id);
-    if (settle !== undefined) {
+    const abandoned = this.abandonedCalls.get(id);
+    if (abandoned !== undefined) {
       this.abandonedCalls.delete(id);
-      settle();
+      abandoned.settle();
       return;
     }
     const entry = this.pending.get(id);
@@ -295,7 +310,10 @@ export class ClaudeMcpServeSession {
         if (method === "tools/call" && options.onAbandoned !== undefined) {
           options.onAbandoned(
             new Promise<void>((settled) => {
-              this.abandonedCalls.set(id, settled);
+              this.abandonedCalls.set(id, {
+                settle: settled,
+                owner: this.child,
+              });
             }),
           );
           // A call still unanswered after the bound retires its child (a
