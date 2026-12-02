@@ -256,7 +256,6 @@ import { authReasonCodeForRefreshError } from "./delegation/refresh";
 import type { TProviderDelegate } from "./delegation/types";
 import { stateDir } from "./env";
 import { forwardToCloud } from "./forward";
-import { withRequestingKey } from "./requesting-key-context";
 import {
   allAccountsCoolingDown,
   clearHopCooldown,
@@ -284,6 +283,7 @@ import { requestingKeyOf } from "./permission-claim";
 import { currentPlanRev } from "./plan-binding";
 import { clearPlanCache } from "./plan-cache";
 import { recordAttempt } from "./record-attempt";
+import { withRequestingKey } from "./requesting-key-context";
 import { isClaudeCodeOriginator, resolveHopExecution } from "./sub-method";
 import type { TLocalSubscriptionAuth } from "./subscription-accounts";
 import {
@@ -2686,6 +2686,21 @@ const fleetDecline = (provider: string, cause: TFleetDeclineCause): Response =>
 const fleetTunnelErrorReason = (error: unknown): string =>
   error instanceof Error && error.name.length > 0 ? error.name : "unknown";
 
+const summarizePeerOutcomes = (outcomes: readonly string[]): string => {
+  const counts = new Map<string, number>();
+  for (const outcome of outcomes)
+    counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+  return [...counts]
+    .map(([outcome, count]) => (count > 1 ? `${count}× ${outcome}` : outcome))
+    .join(", ");
+};
+
+/** Why the fleet couldn't serve a hop; null when it was not allowed to try. */
+type TFleetMiss = {
+  readonly missReason: string | null;
+  readonly outcome: TFleetOutcome | null;
+};
+
 /**
  * Fleet subscription tunnel — the consuming-daemon fallback for a
  * subscription hop this box could not serve locally.
@@ -2699,8 +2714,8 @@ const fleetTunnelErrorReason = (error: unknown): string =>
  * When the bootstrap snapshot names an online fleet peer serving the
  * provider, the ORIGINAL inbound request tunnels to the peer over the
  * relay; the peer walks it with its own credential (its local plan fetch
- * pins the same alias, so the same chain policy applies). Returns null —
- * meaning "fall through like any failed hop" — when: the request is
+ * pins the same alias, so the same chain policy applies). Returns a `TFleetMiss`
+ * ("fall through like any failed hop", with why) when: the request is
  * itself tunnel-borne from a fleet daemon (loop guard — stamped by
  * tunnel-server only for `consumer:"daemon"`; browser→device omits it so
  * this selected device can still fleet once), no peer serves the
@@ -2708,15 +2723,6 @@ const fleetTunnelErrorReason = (error: unknown): string =>
  * tunnel fails before the response head. Each miss is logged (`no_peer`
  * with the snapshot age, `tunnel_failed` with the peer and reason).
  */
-const summarizePeerOutcomes = (outcomes: readonly string[]): string => {
-  const counts = new Map<string, number>();
-  for (const outcome of outcomes)
-    counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
-  return [...counts]
-    .map(([outcome, count]) => (count > 1 ? `${count}× ${outcome}` : outcome))
-    .join(", ");
-};
-
 const tryFleetTunnel = async (
   hop: THop,
   args: TWalkArgs,
@@ -2855,12 +2861,6 @@ const tryFleetTunnel = async (
         : `other devices failed: ${summarizePeerOutcomes(peerOutcomes)}`,
     outcome: "peers_failed",
   };
-};
-
-/** Why the fleet couldn't serve a hop; null when it was not allowed to try. */
-type TFleetMiss = {
-  readonly missReason: string | null;
-  readonly outcome: TFleetOutcome | null;
 };
 
 /** The hop's error after a local miss: the local cause plus the fleet's. */
@@ -3289,6 +3289,8 @@ const walkPlan = async (
   let comeBackKey: string | null = null;
   // Error rows reported to the cloud by hop failures.
   let failureRows = 0;
+  // Rows written by quota skips: not failures, but still a row for the hop.
+  let quotaSkipRows = 0;
 
   let lastError: string | null = null;
   let firstTerminalResponse: Response | null = null;
@@ -3433,8 +3435,10 @@ const walkPlan = async (
         ? withFleetMiss(localReason, miss)
         : localReason;
     hopTrail.push({ modelId: hop.modelId, provider: hop.provider, reason });
-    if (miss !== null && miss.outcome !== null)
+    if (miss !== null && miss.outcome !== null) {
+      quotaSkipRows += 1;
       writeHopFailureRecord(hop, reason, undefined, undefined, miss.outcome);
+    }
     return reason;
   };
   // `winner` is the hop that produced a SUCCESS response: it is reported as
@@ -3636,7 +3640,8 @@ const walkPlan = async (
     );
     return HOP_CONTINUE;
   };
-  const serveSubscriptionAccounts: typeof serveSubscriptionAccountsBody = scopedFleetMiss(serveSubscriptionAccountsBody);
+  const serveSubscriptionAccounts: typeof serveSubscriptionAccountsBody =
+    scopedFleetMiss(serveSubscriptionAccountsBody);
   // Context skips preserve priority without permanently excluding a model:
   // once ordinary candidates are exhausted, retry the skipped candidates once
   // in original order with the heuristic bypassed. The final forced candidate
@@ -4291,7 +4296,9 @@ const walkPlan = async (
     );
     return HOP_CONTINUE;
   };
-  const serveSubscriptionHop: typeof serveSubscriptionHopBody = scopedFleetMiss(serveSubscriptionHopBody);
+  const serveSubscriptionHop: typeof serveSubscriptionHopBody = scopedFleetMiss(
+    serveSubscriptionHopBody,
+  );
   const forwardCloudHop = async (
     hop: THop,
     finalHop: boolean,
@@ -4873,7 +4880,7 @@ const walkPlan = async (
   const comeBackFailed: Array<(typeof kindDeclines)[number]> = [];
   for (const decline of kindDeclines) {
     if (args.req.signal.aborted) break;
-    const rowsBefore = failureRows;
+    const rowsBefore = failureRows + quotaSkipRows;
     args = argsForHop(decline.hop);
     comeBackKey = hopKeyOf(decline.hop);
     let served: THopServed | THopContinue | THopKindDecline;
@@ -4952,7 +4959,7 @@ const walkPlan = async (
     }
     // The walk reports exactly one error row per failed come-back (the dial's
     // own when it wrote one, else the decline note).
-    if (failureRows === rowsBefore) {
+    if (failureRows + quotaSkipRows === rowsBefore) {
       reportHopFailure(decline.hop, decline.note);
     }
     comeBackFailed.push(decline);
@@ -4983,7 +4990,7 @@ const walkPlan = async (
   }
   // An explicit selection refused a kind and nothing else failed or served:
   // surface the refusal itself, not a generic all-hops-failed.
-  if (toolRefusals.length > 0 && failureRows === 0) {
+  if (toolRefusals.length > 0 && failureRows + quotaSkipRows === 0) {
     return withHopTrailHeaders(
       errorJson(
         400,

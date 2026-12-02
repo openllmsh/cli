@@ -104,9 +104,7 @@ export const loopbackClaimRevision = async (
  * claim that verified for this device as a daemon consumer on a tunnel OPEN.
  * Null for loopback, browsers, team legs and anything unverified.
  */
-export const requestingKeyOf = async (
-  req: Request,
-): Promise<string | null> => {
+export const requestingKeyOf = async (req: Request): Promise<string | null> => {
   const scope = await accountScopeOf(req);
   return scope.scope === "account" && scope.claim.consumer === "daemon"
     ? scope.claim.key_id

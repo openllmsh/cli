@@ -49,7 +49,6 @@ import {
 import { Option, Schema } from "effect";
 import { clientFieldsForRecord } from "./client-request-context";
 import { daemonEnv, deviceId } from "./env";
-import { requestingKeyFieldsForRecord } from "./requesting-key-context";
 import { enqueueHoldRecord } from "./hold-outbox";
 import {
   clearIdentityConflictRecord,
@@ -58,6 +57,7 @@ import {
 } from "./identity-state";
 import { logInfo, logWarn, safeDiagnosticMessage } from "./logger";
 import { clearPlanCache } from "./plan-cache";
+import { requestingKeyFieldsForRecord } from "./requesting-key-context";
 import { teamServeEnabled } from "./team-serve";
 
 const decodeChannel = Schema.decodeUnknownSync(RelayChannelResponse);
