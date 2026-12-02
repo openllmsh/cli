@@ -3875,6 +3875,7 @@ const walkPlan = async (
               requiredTokens,
               (modelId) =>
                 lookupCatalogEntry(modelId)?.input_token_limit ?? null,
+              raw,
             );
             if (nextModel !== null && !args.req.signal.aborted) {
               contextDemotionTarget = nextModel;
@@ -4064,6 +4065,7 @@ const walkPlan = async (
           hop.modelId,
           requiredTokens,
           (modelId) => lookupCatalogEntry(modelId)?.input_token_limit ?? null,
+          handrolledRetry.bodySnippet ?? handrolledRetry.reason,
         );
         if (nextModel !== null && !args.req.signal.aborted) {
           hopTrail.push({
@@ -4566,6 +4568,7 @@ const walkPlan = async (
             hop.modelId,
             requiredTokens,
             (modelId) => lookupCatalogEntry(modelId)?.input_token_limit ?? null,
+            raw,
           );
           if (nextModel !== null && !args.req.signal.aborted) {
             hopTrail.push({
