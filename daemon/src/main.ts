@@ -96,6 +96,7 @@ import { finishOpenHoldSessions, inferenceAdmission } from "./hold-session";
 import { stopForIdentityConflict } from "./identity-conflict-exit";
 import { hasIdentityConflict } from "./identity-state";
 import { removeLegacyAntigravityMarker } from "./legacy-antigravity-marker";
+import { markLivenessServing, startLivenessBeat } from "./liveness-watch";
 import { handleLocalAuth } from "./local-auth";
 import {
   handleLocalDeviceControl,
@@ -146,6 +147,9 @@ export const main = async (): Promise<void> => {
   // `daemonPort()` loads the env file, so the kill-switch / opt-in vars are
   // resolved before the sandbox decision.
   const port = daemonPort();
+  // Progress counter for the out-of-loop liveness watcher — first, so a slow
+  // boot already reads as "starting and moving", never as stuck (#1145).
+  startLivenessBeat();
   // Doctor engine is lazy (§3) — loaded just before listen hooks need it,
   // never at module-eval time.
   type TDoctorMod = typeof import("./doctor-report");
@@ -794,6 +798,7 @@ export const main = async (): Promise<void> => {
     `openllmd v${DAEMON_VERSION}${isDevMode() ? " (dev)" : ""} listening on http://127.0.0.1:${port}\n`,
   );
   logInfo("boot", `openllmd v${DAEMON_VERSION} listening on :${port}`);
+  markLivenessServing();
 
   {
     const doctor = await loadDoctor();
