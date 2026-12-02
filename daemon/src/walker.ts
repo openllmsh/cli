@@ -256,7 +256,7 @@ import { authReasonCodeForRefreshError } from "./delegation/refresh";
 import type { TProviderDelegate } from "./delegation/types";
 import { stateDir } from "./env";
 import { forwardToCloud } from "./forward";
-import { bindRequestingKey } from "./requesting-key-context";
+import { withRequestingKey } from "./requesting-key-context";
 import {
   allAccountsCoolingDown,
   clearHopCooldown,
@@ -2871,7 +2871,10 @@ export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
   // The serving account's own features follow this scope (`isolate(scopes)`):
   // account only on a verified claim, never on a header or a caller's field.
   const requestingKey = await requestingKeyOf(walkArgs.req);
-  if (requestingKey !== null) bindRequestingKey(requestingKey);
+  return withRequestingKey(requestingKey, () => walkVerified(walkArgs));
+};
+
+const walkVerified = async (walkArgs: TWalkArgs): Promise<Response> => {
   const args: TWalkArgs = {
     ...walkArgs,
     toolScopes: await toolScopesOf(walkArgs.req),
@@ -3304,14 +3307,14 @@ const walkPlan = async (
       accountHash ?? undefined,
     );
   };
-  const reportHopFailure = (
+  // The failure's cloud row alone: no row count, no plan-cache bust.
+  const writeHopFailureRecord = (
     hop: THop,
     reason: string,
     status?: number,
     cooldownReason?: TCooldownReason,
     fleetOutcome?: TFleetOutcome | null,
   ): void => {
-    failureRows += 1;
     report(
       {
         model: hop.modelId,
@@ -3334,6 +3337,16 @@ const walkPlan = async (
       accountHashByProvider.get(hop.provider) ?? undefined,
       { sent: true, usage: null, definiteProviderError: false },
     );
+  };
+  const reportHopFailure = (
+    hop: THop,
+    reason: string,
+    status?: number,
+    cooldownReason?: TCooldownReason,
+    fleetOutcome?: TFleetOutcome | null,
+  ): void => {
+    failureRows += 1;
+    writeHopFailureRecord(hop, reason, status, cooldownReason, fleetOutcome);
     // Another local account of this provider can still serve the model: the
     // failure cooled only this account, so the plan stays valid.
     if (siblingAccountsRemaining > 0) return;
@@ -3410,6 +3423,19 @@ const walkPlan = async (
       }
     }
     reportHopFailure(hop, reason, status, cooldownReason, fleetOutcome);
+  };
+  // A quota skip trails the hop and, when the fleet missed it, records that
+  // miss. It is not a failure: no `failureRows`, no plan-cache bust.
+  const noteQuotaSkip = (hop: THop, localReason: string): string => {
+    const miss = fleetMissFor(hop);
+    const reason =
+      miss !== null && miss.outcome !== null
+        ? withFleetMiss(localReason, miss)
+        : localReason;
+    hopTrail.push({ modelId: hop.modelId, provider: hop.provider, reason });
+    if (miss !== null && miss.outcome !== null)
+      writeHopFailureRecord(hop, reason, undefined, undefined, miss.outcome);
+    return reason;
   };
   // `winner` is the hop that produced a SUCCESS response: it is reported as
   // `x-openllm-resolved-model: <provider>/<model>` + the fallback count, the
@@ -3584,17 +3610,7 @@ const walkPlan = async (
     }
     if (order.length === 0 && signedIn.length > 0) {
       lastError = `${hop.provider}: no signed-in account with quota on this device`;
-      const miss = fleetMissFor(hop);
-      if (miss !== null && miss.outcome !== null) {
-        lastError = withFleetMiss(lastError, miss);
-        addHopFailure(hop, lastError);
-      } else {
-        hopTrail.push({
-          modelId: hop.modelId,
-          provider: hop.provider,
-          reason: lastError,
-        });
-      }
+      lastError = noteQuotaSkip(hop, lastError);
     }
     // Same contract as the single-account auth gate: only a box with NO
     // signed-in account hands the hop to a fleet peer. A signed-in account
@@ -3801,17 +3817,7 @@ const walkPlan = async (
     });
     if (decision.kind === "skip") {
       lastError = decision.reason;
-      const miss = fleetMissFor(hop);
-      if (miss !== null && miss.outcome !== null) {
-        lastError = withFleetMiss(lastError, miss);
-        addHopFailure(hop, lastError);
-      } else {
-        hopTrail.push({
-          modelId: hop.modelId,
-          provider: hop.provider,
-          reason: decision.reason,
-        });
-      }
+      lastError = noteQuotaSkip(hop, lastError);
       // Quota skip advances to the next hop in THIS walk — the signed plan
       // is still valid for the burst. Busting the cache here forced a WAN
       // re-fetch on every subsequent request in the same interactive burst.
