@@ -1,5 +1,6 @@
 /**
- * Out-of-loop liveness for a systemd-supervised Linux daemon (#1145).
+ * Out-of-loop liveness for a Routebox's systemd-supervised daemon (#1145).
+ * Routebox only — the boxes nobody can log into; other installs remove it.
  *
  * `Restart=` only covers a daemon that exits. One that is alive but wedged
  * needs an owner outside its own process. The decision rests on facts, not
@@ -32,7 +33,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { serviceEnvFilePath, stateDir } from "./env";
+import { serviceEnvFilePath, servicePort, stateDir } from "./env";
+import { isRoutebox } from "./routebox";
 
 export const LIVENESS_UNIT = "openllmd-watch.service";
 export const LIVENESS_TIMER = "openllmd-watch.timer";
@@ -87,8 +89,12 @@ const writeBeat = (): void => {
  * Called first thing in daemon `main`. Beats from the event loop, so a
  * wedged loop stops counting. Linux only (the watcher's platform).
  */
+let beating = false;
+
 export const startLivenessBeat = (): void => {
-  if (process.platform !== "linux") return;
+  // Only a Routebox has the watcher that reads the counter.
+  if (process.platform !== "linux" || !isRoutebox()) return;
+  beating = true;
   try {
     mkdirSync(stateDir(), { recursive: true });
   } catch {
@@ -101,7 +107,7 @@ export const startLivenessBeat = (): void => {
 /** Loopback is bound: report `serving` from the next beat on. */
 export const markLivenessServing = (): void => {
   beatPhase = "serving";
-  if (process.platform === "linux") writeBeat();
+  if (beating) writeBeat();
 };
 
 // ─── Watcher side: the decision ──────────────────────────────────────
@@ -120,6 +126,7 @@ export type TLivenessStep = {
     | "idle"
     | "observe"
     | "progress"
+    | "answered"
     | "stall"
     | "backoff"
     | "capped"
@@ -136,6 +143,37 @@ export const initialLivenessState: TLivenessState = {
 const restartDelayMs = (prior: number): number =>
   Math.min(RESTART_MAX_MS, RESTART_BASE_MS * 2 ** Math.max(0, prior - 1));
 
+export type TLivenessSeen = {
+  readonly mainPid: number | null;
+  readonly beat: TLivenessBeat | null;
+  /**
+   * Whether loopback answered (any HTTP status). Only consulted when the
+   * counter did not move — see {@link needsAnswerCheck}.
+   */
+  readonly answered: boolean;
+  readonly now: number;
+};
+
+const counterOf = (
+  seen: Pick<TLivenessSeen, "mainPid" | "beat">,
+): number | null =>
+  seen.beat !== null && seen.beat.pid === seen.mainPid ? seen.beat.seq : null;
+
+/**
+ * True when this look would count as no progress, so the probe should ask
+ * loopback before deciding. An answer is proof the loop is turning: it
+ * covers a counter that cannot be written (disk full, read-only state dir)
+ * or was overwritten by a stray second daemon.
+ */
+export const needsAnswerCheck = (
+  prev: TLivenessState,
+  seen: Pick<TLivenessSeen, "mainPid" | "beat">,
+): boolean => {
+  if (seen.mainPid === null || prev.pid !== seen.mainPid) return false;
+  const seq = counterOf(seen);
+  return seq === null || seq === prev.seq;
+};
+
 /**
  * One observation's decision. Pure. `mainPid` null = the unit is not running
  * a process (stopped, or systemd relaunching it): hands off. `beat` is the
@@ -143,11 +181,7 @@ const restartDelayMs = (prior: number): number =>
  */
 export const advanceLiveness = (
   prev: TLivenessState,
-  seen: {
-    readonly mainPid: number | null;
-    readonly beat: TLivenessBeat | null;
-    readonly now: number;
-  },
+  seen: TLivenessSeen,
 ): { readonly state: TLivenessState; readonly step: TLivenessStep } => {
   const restarts = prev.restarts.filter(
     (t) => seen.now - t < RESTART_WINDOW_MS,
@@ -158,7 +192,7 @@ export const advanceLiveness = (
       step: { kind: "idle" },
     };
   }
-  const seq = seen.beat?.pid === seen.mainPid ? seen.beat.seq : null;
+  const seq = counterOf(seen);
   if (prev.pid !== seen.mainPid) {
     // A new process: nothing to compare yet.
     return {
@@ -170,6 +204,12 @@ export const advanceLiveness = (
     return {
       state: { pid: seen.mainPid, seq, stalls: 0, restarts },
       step: { kind: "progress" },
+    };
+  }
+  if (seen.answered) {
+    return {
+      state: { pid: seen.mainPid, seq, stalls: 0, restarts },
+      step: { kind: "answered" },
     };
   }
   const stalls = prev.stalls + 1;
@@ -254,6 +294,19 @@ const unitMainPid = (): number | null => {
   }
 };
 
+/** Did the daemon answer on loopback at all? Any HTTP status counts. */
+const loopbackAnswers = async (): Promise<boolean> => {
+  try {
+    const res = await fetch(`http://127.0.0.1:${servicePort()}/status`, {
+      signal: AbortSignal.timeout(3_000),
+    });
+    await res.body?.cancel();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const tryRun = (cmd: string, args: readonly string[]): boolean => {
   try {
     execFileSync(cmd, args as string[], { stdio: "ignore", timeout: 10_000 });
@@ -264,11 +317,17 @@ const tryRun = (cmd: string, args: readonly string[]): boolean => {
 };
 
 /** The timer's entry point: one observation, one decision, state persisted. */
-export const runLivenessProbe = (): TLivenessStep => {
+export const runLivenessProbe = async (): Promise<TLivenessStep> => {
+  const prev = readWatchState();
   const beat = readBeat();
-  const { state, step } = advanceLiveness(readWatchState(), {
-    mainPid: unitMainPid(),
+  const mainPid = unitMainPid();
+  const answered = needsAnswerCheck(prev, { mainPid, beat })
+    ? await loopbackAnswers()
+    : false;
+  const { state, step } = advanceLiveness(prev, {
+    mainPid,
     beat,
+    answered,
     now: Date.now(),
   });
   try {
@@ -298,6 +357,9 @@ export const renderLivenessUnits = (
   service: `[Unit]
 Description=OpenLLM daemon liveness probe
 
+# A removed install must not fail here every period.
+ConditionPathExists=${binPath}
+
 [Service]
 Type=oneshot
 EnvironmentFile=-${serviceEnvFilePath()}
@@ -307,7 +369,7 @@ ExecStart=${binPath} ${LIVENESS_PROBE_COMMAND}
 Description=OpenLLM daemon liveness probe
 
 [Timer]
-OnBootSec=60
+OnActiveSec=10
 OnUnitActiveSec=${PROBE_INTERVAL_S}
 AccuracySec=1
 
@@ -346,11 +408,20 @@ export const ensureLivenessWatch = (binPath: string): void => {
   }
 };
 
+/** Pause the watcher with the daemon (`openllm stop`); the next boot re-enables it. */
+export const pauseLivenessWatch = (): void => {
+  if (process.platform !== "linux") return;
+  tryRun("systemctl", ["--user", "disable", "--now", LIVENESS_TIMER]);
+};
+
 /** Disable and delete the watcher (uninstall). */
 export const removeLivenessWatch = (): void => {
   if (process.platform !== "linux") return;
-  tryRun("systemctl", ["--user", "disable", "--now", LIVENESS_TIMER]);
-  for (const name of [LIVENESS_UNIT, LIVENESS_TIMER]) {
-    rmSync(join(unitDir(), name), { force: true });
+  const units = [LIVENESS_UNIT, LIVENESS_TIMER].map((n) => join(unitDir(), n));
+  if (units.some((u) => existsSync(u))) {
+    tryRun("systemctl", ["--user", "disable", "--now", LIVENESS_TIMER]);
+    for (const u of units) rmSync(u, { force: true });
+    tryRun("systemctl", ["--user", "daemon-reload"]);
   }
+  for (const f of [beatPath(), watchStatePath()]) rmSync(f, { force: true });
 };

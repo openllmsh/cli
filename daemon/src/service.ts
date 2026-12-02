@@ -64,7 +64,11 @@ import { hardenMacBinary } from "./harden-binary";
 import type { TDaemonHealth } from "./health";
 import { waitForHoldJournalRelease } from "./hold-outbox";
 import { hasRecordedIdentityConflict } from "./identity-state";
-import { ensureLivenessWatch, removeLivenessWatch } from "./liveness-watch";
+import {
+  ensureLivenessWatch,
+  pauseLivenessWatch,
+  removeLivenessWatch,
+} from "./liveness-watch";
 import { isRoutebox } from "./routebox";
 import { DAEMON_VERSION } from "./version";
 
@@ -120,7 +124,10 @@ const serviceBinPath = (): string =>
  */
 export const ensureServiceLivenessWatch = (): void => {
   if (DAEMON_VERSION === "0.0.0-dev") return;
-  ensureLivenessWatch(serviceBinPath());
+  // Routebox only: the boxes nobody can log into. Anywhere else, clear what
+  // an earlier alpha installed.
+  if (isRoutebox()) ensureLivenessWatch(serviceBinPath());
+  else removeLivenessWatch();
 };
 
 /** Whether two paths name the same file (device + inode), following symlinks.
@@ -609,6 +616,7 @@ const stopLinux = (): void => {
   // at probe time may still accept the stop, and a leftover unit would
   // respawn against a detached daemon. Then reap any detached pidfile.
   tryRun("systemctl", ["--user", "disable", "--now", "openllmd.service"]);
+  pauseLivenessWatch();
   stopDetachedDaemon();
 };
 

@@ -504,7 +504,11 @@ export const main = async (): Promise<void> => {
     await drainDisposableChildren();
     // Queued async appends would otherwise be dropped by process.exit.
     await flushLogs();
-    process.exit(signal === "SIGINT" ? 130 : 143);
+    // A requested stop that finished cleanly is a success: systemd shows a
+    // stopped unit as inactive, not failed. (Restart=always still relaunches
+    // after a stray kill.) Only the 30s stuck-shutdown fallback above keeps
+    // the signal code.
+    process.exit(signal === "SIGINT" ? 130 : 0);
   };
   const shutdown = (signal: NodeJS.Signals): void => {
     if (shuttingDown) return;
