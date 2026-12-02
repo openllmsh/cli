@@ -433,9 +433,16 @@ export type TStartDetachedDaemonOpts = {
    * {@link DETACHED_HANDOFF_PID_ENV} (+ {@link DETACHED_HANDOFF_START_ENV}
    * when known) and waits in-process for this pid to exit — or for its
    * start time to stop matching — before binding
-   * ({@link awaitDetachedHandoff}).
+   * ({@link awaitDetachedHandoff}), unless {@link portYielded} is true.
    */
   readonly replace?: boolean;
+  /**
+   * When true with {@link replace}, the previous daemon already yielded the
+   * listen port; the replacement boots immediately
+   * ({@link DETACHED_HANDOFF_PORT_YIELDED_ENV}) while the previous process
+   * remains as the readiness owner.
+   */
+  readonly portYielded?: boolean;
   /** Override spawn (tests). */
   readonly spawn?: (
     argv: readonly string[],
@@ -506,16 +513,28 @@ export const DETACHED_HANDOFF_PID_ENV = "OPENLLM_DAEMON_HANDOFF_PID";
  */
 export const DETACHED_HANDOFF_START_ENV = "OPENLLM_DAEMON_HANDOFF_START";
 
+/**
+ * Set when the previous daemon already yielded the listen port (and hold
+ * journal) before spawning the replacement. The replacement must NOT wait
+ * for the old pid — the old process stays alive as the readiness owner until
+ * the replacement proves loopback + control/presence session readiness.
+ */
+export const DETACHED_HANDOFF_PORT_YIELDED_ENV =
+  "OPENLLM_DAEMON_HANDOFF_PORT_YIELDED";
+
 /** Upper bound on the handoff wait — refuse to boot if the old pid survives. */
 export const DETACHED_HANDOFF_WAIT_MS = 30_000;
 
 /**
  * Called first thing on daemon boot. When this process is a detached
  * self-update replacement, wait (bounded) for the old daemon to exit so the
- * listen port is free. In-process (Atomics sleep) — no external `sleep`, no
- * shell. The env vars are removed so children never inherit them. Throws when
- * the old pid is still the same process after the bound — never proceed into
- * a bind fight. A recycled PID (start time no longer matches) counts as done.
+ * listen port is free — unless the previous daemon already yielded the port
+ * ({@link DETACHED_HANDOFF_PORT_YIELDED_ENV}), in which case boot immediately
+ * while the previous process owns readiness. In-process (Atomics sleep) — no
+ * external `sleep`, no shell. The env vars are removed so children never
+ * inherit them. Throws when the old pid is still the same process after the
+ * bound — never proceed into a bind fight. A recycled PID (start time no
+ * longer matches) counts as done.
  */
 export const awaitDetachedHandoff = (
   alive: (pid: number) => boolean = processAlive,
@@ -524,8 +543,12 @@ export const awaitDetachedHandoff = (
 ): void => {
   const raw = process.env[DETACHED_HANDOFF_PID_ENV];
   const expectedStart = process.env[DETACHED_HANDOFF_START_ENV];
+  const portYielded = process.env[DETACHED_HANDOFF_PORT_YIELDED_ENV];
   delete process.env[DETACHED_HANDOFF_PID_ENV];
   delete process.env[DETACHED_HANDOFF_START_ENV];
+  delete process.env[DETACHED_HANDOFF_PORT_YIELDED_ENV];
+  // Previous daemon already freed the port and stays up as readiness owner.
+  if (portYielded === "1") return;
   if (raw === undefined) return;
   const pid = Number.parseInt(raw, 10);
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
@@ -652,6 +675,9 @@ export const startDetachedDaemon = (
                 [DETACHED_HANDOFF_PID_ENV]: String(waitPid),
                 ...(waitStart !== null && waitStart.length > 0
                   ? { [DETACHED_HANDOFF_START_ENV]: waitStart }
+                  : {}),
+                ...(opts.portYielded === true
+                  ? { [DETACHED_HANDOFF_PORT_YIELDED_ENV]: "1" }
                   : {}),
               }
             : {}),

@@ -89,6 +89,8 @@ export const maybeLaunchUpdateCheck = (command: string | undefined): void => {
       return;
     mkdirSync(join(openllmDir(), "cli"), { recursive: true });
     writeFileSync(stampPath(), String(now));
+    // Detached: never share the parent's stdio. The daemon owns readiness for
+    // its own replace; this child only swaps the file when no daemon answers.
     const child = Bun.spawn([process.execPath, SELF_UPDATE_CHILD], {
       detached: true,
       stdio: ["ignore", "ignore", "ignore"],
@@ -112,7 +114,9 @@ const sameFile = (a: string, b: string): boolean => {
 };
 
 /** A real OpenLLM daemon that is updating itself, not just anything that
- *  answers 200: its `/status` carries the daemon's `version`. */
+ *  answers 200: its `/status` carries the daemon's `version`. During a
+ *  detached replace the previous daemon may have yielded the port — also
+ *  honour a live update lease so we do not race the readiness owner. */
 const openllmDaemonAnswers = async (): Promise<boolean> => {
   const { daemonPort } = await import("./clients/gateway");
   try {
@@ -136,6 +140,20 @@ export const daemonHealthOwnsUpdates = (body: unknown): boolean =>
   typeof (body as { version?: unknown }).version === "string" &&
   (body as { cloud_state?: unknown }).cloud_state === "ok";
 
+/**
+ * True when another updater (daemon restart readiness, installer, …) holds
+ * the managed-binary lease. The launch child must not converge under it —
+ * especially while a detached replace has yielded the listen port.
+ */
+export const managedBinaryUpdateInFlight = async (): Promise<boolean> => {
+  try {
+    const { readUpdateLease } = await import("./update-lease");
+    return readUpdateLease(managedBinaryPath()) !== null;
+  } catch {
+    return false;
+  }
+};
+
 /** The detached child: converge unless a running daemon owns updates for
  *  THIS file. The daemon converges only the managed install, so a separate
  *  copy on PATH updates itself even while a daemon runs (the shared update
@@ -145,13 +163,18 @@ export const runLaunchUpdateChild = async (
     readonly daemonRunning?: () => Promise<boolean>;
     readonly isManagedBinary?: () => boolean;
     readonly converge?: () => Promise<unknown>;
+    readonly updateInFlight?: () => boolean | Promise<boolean>;
   } = {},
-): Promise<"daemon" | "converged"> => {
+): Promise<"daemon" | "converged" | "deferred"> => {
   const isManagedBinary =
     deps.isManagedBinary ??
     ((): boolean => sameFile(process.execPath, managedBinaryPath()));
   const daemonRunning = deps.daemonRunning ?? openllmDaemonAnswers;
+  const updateInFlight = deps.updateInFlight ?? managedBinaryUpdateInFlight;
   if (isManagedBinary() && (await daemonRunning())) return "daemon";
+  // Mid-replace the previous daemon may have yielded `/status`; still defer
+  // while its update lease (or any other holder's) is live.
+  if (isManagedBinary() && (await updateInFlight())) return "deferred";
   const converge =
     deps.converge ??
     (async (): Promise<unknown> => {
