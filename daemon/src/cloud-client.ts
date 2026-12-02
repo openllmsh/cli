@@ -57,6 +57,7 @@ import {
 } from "./identity-state";
 import { logInfo, logWarn, safeDiagnosticMessage } from "./logger";
 import { clearPlanCache } from "./plan-cache";
+import { requestingKeyFieldsForRecord } from "./requesting-key-context";
 import { teamServeEnabled } from "./team-serve";
 
 const decodeChannel = Schema.decodeUnknownSync(RelayChannelResponse);
@@ -690,10 +691,14 @@ export const recordRequest = async (
 ): Promise<void> => {
   // Stamp the client that sent the request (read from the request's own
   // context, so a record made after its stream ends still carries it).
-  const row: TDaemonRecordRequest =
-    inputRow.client_kind === undefined
+  const row: TDaemonRecordRequest = {
+    ...(inputRow.client_kind === undefined
       ? { ...inputRow, ...clientFieldsForRecord() }
-      : inputRow;
+      : inputRow),
+    ...(inputRow.requested_by_key_id === undefined
+      ? requestingKeyFieldsForRecord()
+      : {}),
+  };
   if (row.hold_nonce !== undefined) {
     await enqueueHoldRecord(row, origin ?? null, postRecord);
     return;

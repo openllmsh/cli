@@ -46,6 +46,7 @@ import type {
   TCooldownReason,
   TDaemonRecordRequest,
   TFleetDeclineCause,
+  TFleetOutcome,
   TModelCaps,
   TModelSettings,
   TProviderToolRecord,
@@ -278,9 +279,12 @@ import {
 import type { TNativeTokens } from "./native-runtime/types";
 import { tokensFromResponse, ZERO_TOKENS } from "./native-runtime/types";
 import { runWithAccount } from "./op-context";
+import type { TAccountScope } from "./permission-claim";
+import { accountScopeOf, requestingKeyOf } from "./permission-claim";
 import { currentPlanRev } from "./plan-binding";
 import { clearPlanCache } from "./plan-cache";
 import { recordAttempt } from "./record-attempt";
+import { withRequestingKey } from "./requesting-key-context";
 import { isClaudeCodeOriginator, resolveHopExecution } from "./sub-method";
 import type { TLocalSubscriptionAuth } from "./subscription-accounts";
 import {
@@ -2683,6 +2687,21 @@ const fleetDecline = (provider: string, cause: TFleetDeclineCause): Response =>
 const fleetTunnelErrorReason = (error: unknown): string =>
   error instanceof Error && error.name.length > 0 ? error.name : "unknown";
 
+const summarizePeerOutcomes = (outcomes: readonly string[]): string => {
+  const counts = new Map<string, number>();
+  for (const outcome of outcomes)
+    counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+  return [...counts]
+    .map(([outcome, count]) => (count > 1 ? `${count}× ${outcome}` : outcome))
+    .join(", ");
+};
+
+/** Why the fleet couldn't serve a hop; null when it was not allowed to try. */
+type TFleetMiss = {
+  readonly missReason: string | null;
+  readonly outcome: TFleetOutcome | null;
+};
+
 /**
  * Fleet subscription tunnel — the consuming-daemon fallback for a
  * subscription hop this box could not serve locally.
@@ -2696,8 +2715,8 @@ const fleetTunnelErrorReason = (error: unknown): string =>
  * When the bootstrap snapshot names an online fleet peer serving the
  * provider, the ORIGINAL inbound request tunnels to the peer over the
  * relay; the peer walks it with its own credential (its local plan fetch
- * pins the same alias, so the same chain policy applies). Returns null —
- * meaning "fall through like any failed hop" — when: the request is
+ * pins the same alias, so the same chain policy applies). Returns a `TFleetMiss`
+ * ("fall through like any failed hop", with why) when: the request is
  * itself tunnel-borne from a fleet daemon (loop guard — stamped by
  * tunnel-server only for `consumer:"daemon"`; browser→device omits it so
  * this selected device can still fleet once), no peer serves the
@@ -2709,9 +2728,9 @@ const tryFleetTunnel = async (
   hop: THop,
   args: TWalkArgs,
   hopTrail: THopTrailEntry[],
-): Promise<Response | null> => {
+): Promise<Response | TFleetMiss> => {
   if (args.req.headers.get(TUNNELED_REQUEST_HEADER) === TUNNELED_REQUEST_VALUE)
-    return null;
+    return { missReason: null, outcome: null };
   let peers = fleetSubscriptionServersFor(hop.provider);
   if (peers.length === 0 && (await refreshFleetPeersAfterMiss()))
     peers = fleetSubscriptionServersFor(hop.provider);
@@ -2722,11 +2741,18 @@ const tryFleetTunnel = async (
       provider: hop.provider,
       snapshot_age_ms: appliedAt === 0 ? null : Date.now() - appliedAt,
     });
-    return null;
+    return {
+      missReason: "no other online device serves it",
+      outcome: "no_peer",
+    };
   }
   const clientWantsStream =
     (args.rawBody as { stream?: unknown } | null)?.stream === true;
   const attempted = new Set<string>();
+  // Peer outcomes in try order, so the hop's recorded error says what the
+  // fleet did instead of only this device's own miss (#1146). No key ids:
+  // this text reaches the API caller; the logs and hopTrail name the peer.
+  const peerOutcomes: string[] = [];
   let refreshedAfterExhaustion = false;
   while (true) {
     for (const peerKeyId of rankFleetPeers(hop.provider, hop.modelId, peers)) {
@@ -2780,11 +2806,15 @@ const tryFleetTunnel = async (
           if (args.req.signal.aborted)
             return errorJson(499, "client aborted request");
           recordFleetPeerOutcome(hop.provider, peerKeyId, false, hop.modelId);
+          const declineCause = isFleetDeclineCause(decline)
+            ? decline
+            : "unknown";
+          peerOutcomes.push(`declined (${declineCause})`);
           logWarn("fleet", "Another device declined this provider.", {
             outcome: "peer_declined",
             provider: hop.provider,
             peer_key_id: peerKeyId,
-            cause: isFleetDeclineCause(decline) ? decline : "unknown",
+            cause: declineCause,
           });
           continue;
         }
@@ -2801,6 +2831,7 @@ const tryFleetTunnel = async (
           error instanceof PreDispatchTunnelError ? error.causeCode : undefined;
         const reason = `${fleetTunnelErrorReason(error)}${cause === undefined ? "" : ` (${cause})`}`;
         hopTrail.push({ modelId: hop.modelId, provider: hop.provider, reason });
+        peerOutcomes.push(`unreachable (${reason})`);
         logWarn("fleet", "Couldn't reach another device for this provider.", {
           outcome: "tunnel_failed",
           provider: hop.provider,
@@ -2819,15 +2850,40 @@ const tryFleetTunnel = async (
     refreshedAfterExhaustion = true;
     peers = fleetSubscriptionServersFor(hop.provider);
   }
-  return null;
+  if (attempted.size === 0)
+    return {
+      missReason: "no other online device serves it",
+      outcome: "no_peer",
+    };
+  return {
+    missReason:
+      peerOutcomes.length === 0
+        ? "other devices failed"
+        : `other devices failed: ${summarizePeerOutcomes(peerOutcomes)}`,
+    outcome: "peers_failed",
+  };
 };
+
+/** The hop's error after a local miss: the local cause plus the fleet's. */
+const withFleetMiss = (localError: string, miss: TFleetMiss): string =>
+  miss.missReason === null ? localError : `${localError}; ${miss.missReason}`;
 
 export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
   // The serving account's own features follow this scope (`isolate(scopes)`):
   // account only on a verified claim, never on a header or a caller's field.
+  const accountScope = await accountScopeOf(walkArgs.req);
+  return withRequestingKey(requestingKeyOf(accountScope), () =>
+    walkVerified(walkArgs, accountScope),
+  );
+};
+
+const walkVerified = async (
+  walkArgs: TWalkArgs,
+  accountScope: TAccountScope,
+): Promise<Response> => {
   const args: TWalkArgs = {
     ...walkArgs,
-    toolScopes: await toolScopesOf(walkArgs.req),
+    toolScopes: toolScopesOf(accountScope),
     toolDecoding: decodeToolKinds(
       toolWireOfSurface(walkArgs.surface),
       walkArgs.rawBody,
@@ -3262,6 +3318,7 @@ const walkPlan = async (
     reason: string,
     status?: number,
     cooldownReason?: TCooldownReason,
+    fleetOutcome?: TFleetOutcome | null,
   ): void => {
     failureRows += 1;
     report(
@@ -3273,6 +3330,9 @@ const walkPlan = async (
         latency_ms: Date.now() - args.startedAt,
         endpoint: args.endpoint,
         error: reason,
+        ...(fleetOutcome === null || fleetOutcome === undefined
+          ? {}
+          : { fleet_outcome: fleetOutcome }),
         ...(cooldownReason !== undefined && siblingAccountsRemaining === 0
           ? { cooldown_reason: cooldownReason }
           : {}),
@@ -3292,13 +3352,42 @@ const walkPlan = async (
     // the same rate-limited leader for the rest of the 45s TTL.
     clearPlanCache();
   };
+  // The fleet's miss for the hop being served right now. Scoped to one
+  // serve call (see `scopedFleetMiss`) so it never reaches a later hop or a
+  // later serve of the same hop.
+  let fleetMissOfHop: { readonly hop: THop; readonly miss: TFleetMiss } | null =
+    null;
+  const fleetMissFor = (hop: THop): TFleetMiss | null =>
+    fleetMissOfHop !== null && fleetMissOfHop.hop === hop
+      ? fleetMissOfHop.miss
+      : null;
+  const scopedFleetMiss =
+    <TArgs extends unknown[], TResult>(
+      serve: (...args: TArgs) => Promise<TResult>,
+    ): ((...args: TArgs) => Promise<TResult>) =>
+    async (...args: TArgs): Promise<TResult> => {
+      const outer = fleetMissOfHop;
+      try {
+        return await serve(...args);
+      } finally {
+        fleetMissOfHop = outer;
+      }
+    };
   const addHopFailure = (
     hop: THop,
     reason: string,
     status?: number,
     cooldownReason?: TCooldownReason,
     recoverAtMs?: number,
+    fleetOutcome?: TFleetOutcome | null,
   ): void => {
+    // A failure of the hop whose fleet attempt just missed carries that miss.
+    const miss = fleetOutcome === undefined ? fleetMissFor(hop) : null;
+    if (miss !== null && miss.outcome !== null) {
+      fleetOutcome = miss.outcome;
+      if (miss.missReason !== null && !reason.includes(miss.missReason))
+        reason = withFleetMiss(reason, miss);
+    }
     hopTrail.push({
       modelId: hop.modelId,
       provider: hop.provider,
@@ -3329,7 +3418,18 @@ const walkPlan = async (
         args.onAuthCooldownStatusPush?.();
       }
     }
-    reportHopFailure(hop, reason, status, cooldownReason);
+    reportHopFailure(hop, reason, status, cooldownReason, fleetOutcome);
+  };
+  // A quota skip trails the hop with the fleet's miss, if any. It is not a
+  // failure: no cloud row, no `failureRows`, no plan-cache bust.
+  const noteQuotaSkip = (hop: THop, localReason: string): string => {
+    const miss = fleetMissFor(hop);
+    const reason =
+      miss !== null && miss.outcome !== null
+        ? withFleetMiss(localReason, miss)
+        : localReason;
+    hopTrail.push({ modelId: hop.modelId, provider: hop.provider, reason });
+    return reason;
   };
   // `winner` is the hop that produced a SUCCESS response: it is reported as
   // `x-openllm-resolved-model: <provider>/<model>` + the fallback count, the
@@ -3412,7 +3512,7 @@ const walkPlan = async (
   // A single-account provider takes the original path unchanged.
   const subscriptionAccounts = (provider: string): readonly number[] =>
     isOAuthSlug(provider) ? accountIndexes(provider) : [DEFAULT_ACCOUNT_INDEX];
-  const serveSubscriptionAccounts = async (
+  const serveSubscriptionAccountsBody = async (
     hop: THop,
     finalHop: boolean,
     opts: { readonly forceContextAttempt: boolean },
@@ -3426,6 +3526,7 @@ const walkPlan = async (
     }
     const { signedIn, fallbackIndex } = plan;
     let order: readonly number[] = plan.ranked;
+
     // Never-drop-all: on the FINAL hop, when every signed-in account is
     // cooled or exhausted, still dial the least-bad one for a real error
     // (pinned → most remaining trusted quota → lowest index).
@@ -3444,9 +3545,10 @@ const walkPlan = async (
           servedLocally: false,
         };
       const tunneled = await tryFleetTunnel(hop, args, hopTrail);
-      if (tunneled !== null) {
+      if (tunneled instanceof Response) {
         return { response: tunneled, servedLocally: false };
       }
+      fleetMissOfHop = { hop, miss: tunneled };
     }
     if (order.length === 0 && finalHop && fallbackIndex !== undefined) {
       order = [fallbackIndex];
@@ -3501,12 +3603,10 @@ const walkPlan = async (
       if (contextDemotionTarget !== null) return HOP_CONTINUE;
     }
     if (order.length === 0 && signedIn.length > 0) {
-      lastError = `${hop.provider}: no signed-in account with quota on this device`;
-      hopTrail.push({
-        modelId: hop.modelId,
-        provider: hop.provider,
-        reason: lastError,
-      });
+      lastError = noteQuotaSkip(
+        hop,
+        `${hop.provider}: no signed-in account with quota on this device`,
+      );
     }
     // Same contract as the single-account auth gate: only a box with NO
     // signed-in account hands the hop to a fleet peer. A signed-in account
@@ -3519,10 +3619,21 @@ const walkPlan = async (
         servedLocally: false,
       };
     const tunneled = await tryFleetTunnel(hop, args, hopTrail);
-    if (tunneled !== null) return { response: tunneled, servedLocally: false };
-    addHopFailure(hop, lastError);
+    if (tunneled instanceof Response)
+      return { response: tunneled, servedLocally: false };
+    lastError = withFleetMiss(lastError, tunneled);
+    addHopFailure(
+      hop,
+      lastError,
+      undefined,
+      undefined,
+      undefined,
+      tunneled.outcome,
+    );
     return HOP_CONTINUE;
   };
+  const serveSubscriptionAccounts: typeof serveSubscriptionAccountsBody =
+    scopedFleetMiss(serveSubscriptionAccountsBody);
   // Context skips preserve priority without permanently excluding a model:
   // once ordinary candidates are exhausted, retry the skipped candidates once
   // in original order with the heuristic bypassed. The final forced candidate
@@ -3586,7 +3697,7 @@ const walkPlan = async (
   // this helper. Returns a committed raw Response (the caller wraps it with
   // `withHopTrailHeaders`) or {@link HOP_CONTINUE} meaning "keep walking" (the
   // extracted stand-in for a `continue`).
-  const serveSubscriptionHop = async (
+  const serveSubscriptionHopBody = async (
     hop: THop,
     finalHop: boolean,
     opts: {
@@ -3619,10 +3730,18 @@ const walkPlan = async (
           servedLocally: false,
         };
       const tunneled = await tryFleetTunnel(hop, args, hopTrail);
-      if (tunneled !== null) {
+      if (tunneled instanceof Response) {
         return { response: tunneled, servedLocally: false };
       }
-      addHopFailure(hop, lastError);
+      lastError = withFleetMiss(lastError, tunneled);
+      addHopFailure(
+        hop,
+        lastError,
+        undefined,
+        undefined,
+        undefined,
+        tunneled.outcome,
+      );
       return HOP_CONTINUE;
     }
 
@@ -3681,9 +3800,10 @@ const walkPlan = async (
           servedLocally: false,
         };
       const tunneled = await tryFleetTunnel(hop, args, hopTrail);
-      if (tunneled !== null) {
+      if (tunneled instanceof Response) {
         return { response: tunneled, servedLocally: false };
       }
+      fleetMissOfHop = { hop, miss: tunneled };
     }
     const decision = quotaGateDecision({
       snapshot: gateSnapshot,
@@ -3693,12 +3813,7 @@ const walkPlan = async (
       now: gateNow,
     });
     if (decision.kind === "skip") {
-      lastError = decision.reason;
-      hopTrail.push({
-        modelId: hop.modelId,
-        provider: hop.provider,
-        reason: decision.reason,
-      });
+      lastError = noteQuotaSkip(hop, decision.reason);
       // Quota skip advances to the next hop in THIS walk — the signed plan
       // is still valid for the burst. Busting the cache here forced a WAN
       // re-fetch on every subsequent request in the same interactive burst.
@@ -4172,6 +4287,9 @@ const walkPlan = async (
     );
     return HOP_CONTINUE;
   };
+  const serveSubscriptionHop: typeof serveSubscriptionHopBody = scopedFleetMiss(
+    serveSubscriptionHopBody,
+  );
   const forwardCloudHop = async (
     hop: THop,
     finalHop: boolean,
