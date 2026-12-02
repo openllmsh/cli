@@ -256,7 +256,7 @@ import { authReasonCodeForRefreshError } from "./delegation/refresh";
 import type { TProviderDelegate } from "./delegation/types";
 import { stateDir } from "./env";
 import { forwardToCloud } from "./forward";
-import { bindForwardedFrom } from "./forwarded-from-context";
+import { bindRequestingKey } from "./requesting-key-context";
 import {
   allAccountsCoolingDown,
   clearHopCooldown,
@@ -280,7 +280,7 @@ import {
 import type { TNativeTokens } from "./native-runtime/types";
 import { tokensFromResponse, ZERO_TOKENS } from "./native-runtime/types";
 import { runWithAccount } from "./op-context";
-import { forwardedFromKeyOf } from "./permission-claim";
+import { requestingKeyOf } from "./permission-claim";
 import { currentPlanRev } from "./plan-binding";
 import { clearPlanCache } from "./plan-cache";
 import { recordAttempt } from "./record-attempt";
@@ -2833,12 +2833,18 @@ const tryFleetTunnel = async (
     refreshedAfterExhaustion = true;
     peers = fleetSubscriptionServersFor(hop.provider);
   }
-  return peerOutcomes.length === 0
-    ? { missReason: "no other online device serves it", outcome: "no_peer" }
-    : {
-        missReason: `other devices failed: ${peerOutcomes.join(", ")}`,
-        outcome: "peers_failed",
-      };
+  if (attempted.size === 0)
+    return {
+      missReason: "no other online device serves it",
+      outcome: "no_peer",
+    };
+  return {
+    missReason:
+      peerOutcomes.length === 0
+        ? "other devices failed"
+        : `other devices failed: ${peerOutcomes.join(", ")}`,
+    outcome: "peers_failed",
+  };
 };
 
 /** Why the fleet couldn't serve a hop; null when it was not allowed to try. */
@@ -2854,8 +2860,8 @@ const withFleetMiss = (localError: string, miss: TFleetMiss): string =>
 export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
   // The serving account's own features follow this scope (`isolate(scopes)`):
   // account only on a verified claim, never on a header or a caller's field.
-  const forwardedFrom = await forwardedFromKeyOf(walkArgs.req);
-  if (forwardedFrom !== null) bindForwardedFrom(forwardedFrom);
+  const requestingKey = await requestingKeyOf(walkArgs.req);
+  if (requestingKey !== null) bindRequestingKey(requestingKey);
   const args: TWalkArgs = {
     ...walkArgs,
     toolScopes: await toolScopesOf(walkArgs.req),

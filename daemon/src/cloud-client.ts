@@ -49,7 +49,7 @@ import {
 import { Option, Schema } from "effect";
 import { clientFieldsForRecord } from "./client-request-context";
 import { daemonEnv, deviceId } from "./env";
-import { forwardedFromFieldsForRecord } from "./forwarded-from-context";
+import { requestingKeyFieldsForRecord } from "./requesting-key-context";
 import { enqueueHoldRecord } from "./hold-outbox";
 import {
   clearIdentityConflictRecord,
@@ -695,8 +695,8 @@ export const recordRequest = async (
     ...(inputRow.client_kind === undefined
       ? { ...inputRow, ...clientFieldsForRecord() }
       : inputRow),
-    ...(inputRow.forwarded_from_key_id === undefined
-      ? forwardedFromFieldsForRecord()
+    ...(inputRow.requested_by_key_id === undefined
+      ? requestingKeyFieldsForRecord()
       : {}),
   };
   if (row.hold_nonce !== undefined) {

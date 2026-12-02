@@ -100,11 +100,11 @@ export const loopbackClaimRevision = async (
 };
 
 /**
- * The key id of the device that forwarded `req` to this one, only from a
+ * The key id of the same-user key whose request another device forwarded here, only from a
  * claim that verified for this device as a daemon consumer on a tunnel OPEN.
  * Null for loopback, browsers, team legs and anything unverified.
  */
-export const forwardedFromKeyOf = async (
+export const requestingKeyOf = async (
   req: Request,
 ): Promise<string | null> => {
   const scope = await accountScopeOf(req);
