@@ -613,20 +613,6 @@ const onRelayDrain = (callback: () => void): (() => void) => {
 const authTransportReady = (): boolean =>
   ws !== null && ws.readyState === ws.OPEN && helloSent;
 
-/**
- * True once THIS process has an open relay socket whose hello was sent.
- * Ticket minting alone is not admission — the hello/session is. Surfaced on
- * loopback `/status` so the Routebox agent can refuse a false `online`.
- */
-export const isRelayAdmitted = (): boolean => authTransportReady();
-
-/**
- * Relay session id negotiated after hello, or null until admitted. Detached
- * self-update readiness compares this across the previous and replacement
- * daemons so a new presence generation is proven.
- */
-export const controlSessionId = (): string | null => daemonSessionId;
-
 const send = (frame: TRelayFrame): void => {
   if (ws === null || ws.readyState !== ws.OPEN) {
     if (frame.type === "auth") enqueueAuthGap(frame.auth);

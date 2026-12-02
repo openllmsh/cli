@@ -609,12 +609,10 @@ export const createBinaryUpdater = (): TBinaryUpdater => {
         // Linux RestartSec path). Once announced, the relay has unregistered
         // this socket — exit must run even if kickstart's lazy import throws,
         // or the process stays up on an unroutable connection.
-        // macOS: release before kickstart — `launchctl kickstart -k` kills
-        // this process, and a lease left behind would hold off the next
-        // update until it went stale. Linux detached: KEEP the lease through
-        // the readiness wait so a CLI launch-update child does not race the
-        // yielded listen port (issue #1145 H5).
-        if (process.platform === "darwin") held.release();
+        // Release before kickstart: `launchctl kickstart -k` kills this
+        // process, and a lease left behind would hold off the next update
+        // until it went stale.
+        held.release();
         try {
           const restartResult = await (
             deps.kickstartSupervisedDaemon ?? defaultKickstartSupervisedDaemon
@@ -624,20 +622,12 @@ export const createBinaryUpdater = (): TBinaryUpdater => {
           // The announce already unregistered this socket on the relay, so
           // reconnect and clear planned-restart state before returning.
           if (restartResult === "keep") {
-            // Surface the failed replace as a backed-off update failure so the
-            // next tick does not immediately re-spawn another broken replacement.
-            if (latest !== null && latest.length > 0) {
-              recordUpdateFailure("cli", latest, false);
-            }
             await (
               deps.recoverAfterAbortedRestart ??
               defaultRecoverAfterAbortedRestart
             )();
             return;
           }
-          // Drop the lease before exit on Linux so the successor is not
-          // blocked; mac already released above.
-          if (process.platform !== "darwin") held.release();
           deps.exit();
         } catch (error) {
           // Kickstart import / launchd failure after announce: still exit so a
@@ -647,7 +637,6 @@ export const createBinaryUpdater = (): TBinaryUpdater => {
             "update",
             `restart after swap failed (${error instanceof Error ? error.message : String(error)}); exiting for supervisor relaunch`,
           );
-          if (process.platform !== "darwin") held.release();
           deps.exit();
           throw error;
         }

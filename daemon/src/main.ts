@@ -86,17 +86,12 @@ import {
   stateDir,
 } from "./env";
 import { startEventLoopWatch } from "./event-loop-watch";
-import { startSystemdWatchdog } from "./liveness-supervisor";
 import { buildHealth } from "./health";
 import {
   acquireHoldJournalLock,
   flushHoldOutbox,
   startHoldOutbox,
 } from "./hold-outbox";
-import {
-  registerListenRebind,
-  setListenServer,
-} from "./listen-server";
 import { finishOpenHoldSessions, inferenceAdmission } from "./hold-session";
 import { stopForIdentityConflict } from "./identity-conflict-exit";
 import { hasIdentityConflict } from "./identity-state";
@@ -516,9 +511,7 @@ export const main = async (): Promise<void> => {
   // failure is EADDRINUSE (another openllmd, or a stray process, on the port) —
   // emit ONE clear line instead of an opaque stack trace on every supervised
   // respawn, then exit non-zero (the crash-loop guard above bounds the retries).
-  // The handle is retained so detached self-update can yield the port for the
-  // replacement and rebind on a failed readiness fallback (issue #1145 H5).
-  const bindLoopback = (): Bun.Server<TLocalSocketData> =>
+  try {
     Bun.serve({
       hostname: "127.0.0.1",
       port,
@@ -718,8 +711,6 @@ export const main = async (): Promise<void> => {
             version: DAEMON_VERSION,
             installedVersion: getCliState().version ?? null,
             port,
-            pid: process.pid,
-            controlSessionId: controlChannel?.controlSessionId() ?? null,
             sandbox: sandboxState(),
             cloudState: getCloudState(),
             keyConfigured: hasApiKey(),
@@ -727,8 +718,6 @@ export const main = async (): Promise<void> => {
             bootAt: BOOT_AT,
             now: Date.now(),
             update: currentUpdate(),
-            // Ticket mint alone is not admission; only a hello'd relay counts.
-            relayAdmitted: controlChannel?.isRelayAdmitted() === true,
           });
           return new Response(JSON.stringify(health), { status: 200, headers });
         }
@@ -761,10 +750,6 @@ export const main = async (): Promise<void> => {
         },
       },
     });
-  try {
-    const server = bindLoopback();
-    setListenServer(server);
-    registerListenRebind(bindLoopback);
   } catch (err) {
     const code =
       err && typeof err === "object" && "code" in err
@@ -806,12 +791,6 @@ export const main = async (): Promise<void> => {
     `openllmd v${DAEMON_VERSION}${isDevMode() ? " (dev)" : ""} listening on http://127.0.0.1:${port}\n`,
   );
   logInfo("boot", `openllmd v${DAEMON_VERSION} listening on :${port}`);
-
-  // Outside-the-loop half of Fix 3: while systemd sets NOTIFY_SOCKET +
-  // WatchdogSec on the user unit, keep WATCHDOG=1 flowing. A wedged event
-  // loop stops this timer → systemd SIGABRTs MainPID → Restart= recycles
-  // only the daemon. No-ops when NOTIFY_SOCKET is unset (detached / launchd).
-  startSystemdWatchdog();
 
   {
     const doctor = await loadDoctor();

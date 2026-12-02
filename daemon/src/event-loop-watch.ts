@@ -5,10 +5,6 @@
  * operations report as timed out even though the real cause was the stall.
  * This makes the stall itself a doctor record, so a report of mass timeouts
  * can be told apart from a slow machine or a hung child.
- *
- * Diagnostic only: it runs ON the event loop (`timer.unref`) and cannot
- * recycle a fully wedged process. Outside-the-loop recovery is
- * `liveness-supervisor.ts` (systemd `WatchdogSec` + Routebox `watch_daemon`).
  */
 import { timeoutCallbackLatenessMs } from "./deadline-budget";
 import { logWarn, safeDiagnosticMessage } from "./logger";

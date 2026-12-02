@@ -48,12 +48,7 @@ import {
   startDetachedDaemon,
   stopDetachedDaemon,
   systemdUserBusAvailable,
-  writeDetachedPidfile,
 } from "./detached-daemon";
-import {
-  awaitDetachedUpdateReady,
-  terminateFailedReplacement,
-} from "./detached-update-readiness";
 import {
   daemonEnv,
   daemonStderrLogFilePath,
@@ -67,25 +62,10 @@ import {
 } from "./env";
 import { hardenMacBinary } from "./harden-binary";
 import type { TDaemonHealth } from "./health";
-import {
-  acquireHoldJournalLock,
-  releaseHoldJournalLock,
-  waitForHoldJournalRelease,
-} from "./hold-outbox";
+import { waitForHoldJournalRelease } from "./hold-outbox";
 import { hasRecordedIdentityConflict } from "./identity-state";
-import { restoreListenPort, yieldListenPort } from "./listen-server";
-import { renderUnitWatchdog } from "./liveness-supervisor";
 import { isRoutebox } from "./routebox";
 import { DAEMON_VERSION } from "./version";
-
-/**
- * Error when an always-on install (Routebox, or an explicit boot-persistent
- * start) would fall back to a detached daemon. Detached mode does not
- * survive reboot; managed boxes must never acknowledge online on it.
- * Exported for tests.
- */
-export const formatBootPersistentRequiredError = (): string =>
-  "boot-persistent systemd user unit is required; detached mode is not always-on";
 
 /** How the daemon is being kept alive — reported by `status`. */
 export type TSupervisorKind = "launchd" | "systemd" | "detached" | "none";
@@ -433,7 +413,7 @@ StartLimitBurst=20
 [Service]
 EnvironmentFile=${serviceEnvFilePath()}
 ExecStart=${binPath} daemon
-${renderUnitRestart(systemdMajor())}${renderUnitWatchdog()}${renderUnitLogging(systemdMajor())}${renderUnitHardening()}
+${renderUnitRestart(systemdMajor())}${renderUnitLogging(systemdMajor())}${renderUnitHardening()}
 [Install]
 WantedBy=default.target
 `;
@@ -527,26 +507,29 @@ export const formatDetachedSurvivorStartError = (
  * otherwise spawn a detached daemon (no linger note — it will not restart at
  * boot). Returns which supervisor took the process.
  *
- * Routebox (and any start that sets `OPENLLM_REQUIRE_BOOT_PERSISTENT=1`)
- * refuses the detached fallback: managed always-on must not acknowledge
- * online without a boot-persistent supervisor.
+ * A Routebox (or a start with `OPENLLM_REQUIRE_BOOT_PERSISTENT=1`) refuses
+ * the detached fallback: an always-on box must never come up on a daemon
+ * that will not survive its next reboot (#1145).
  */
 const startLinux = (binPath: string): "systemd" | "detached" => {
   mkdirSync(stateDir(), { recursive: true });
-  const requireBootPersistent =
-    isRoutebox() || process.env.OPENLLM_REQUIRE_BOOT_PERSISTENT === "1";
+  const startDetached = (): "detached" => {
+    if (isRoutebox() || process.env.OPENLLM_REQUIRE_BOOT_PERSISTENT === "1") {
+      throw new Error(
+        "a boot-persistent systemd user unit is required here; refusing the detached fallback",
+      );
+    }
+    startDetachedDaemon(binPath);
+    return "detached";
+  };
   if (!systemdUserBusAvailable()) {
     // Best-effort: tear down a leftover unit that would fight for the port
     // even when the bus probe failed closed for us (ignore failure).
     tryRun("systemctl", ["--user", "disable", "--now", "openllmd.service"]);
     rmSync(unitPath(), { force: true });
     tryRun("systemctl", ["--user", "daemon-reload"]);
-    if (requireBootPersistent) {
-      throw new Error(formatBootPersistentRequiredError());
-    }
     // Reuse a live detached daemon — do not spawn a second copy.
-    startDetachedDaemon(binPath);
-    return "detached";
+    return startDetached();
   }
   // A leftover detached daemon would fight the supervised unit for the port.
   stopDetachedDaemon();
@@ -572,9 +555,6 @@ const startLinux = (binPath: string): "systemd" | "detached" => {
     !tryRun("loginctl", ["enable-linger", user]) &&
     !tryRun("sudo", ["-n", "loginctl", "enable-linger", user])
   ) {
-    if (requireBootPersistent) {
-      throw new Error(formatBootPersistentRequiredError());
-    }
     process.stdout.write(
       `Note: run 'sudo loginctl enable-linger ${user}' so the daemon survives logout + reboot.\n`,
     );
@@ -588,11 +568,7 @@ const startLinux = (binPath: string): "systemd" | "detached" => {
     tryRun("systemctl", ["--user", "disable", "--now", "openllmd.service"]);
     rmSync(unitPath(), { force: true });
     tryRun("systemctl", ["--user", "daemon-reload"]);
-    if (requireBootPersistent) {
-      throw new Error(formatBootPersistentRequiredError());
-    }
-    startDetachedDaemon(binPath);
-    return "detached";
+    return startDetached();
   }
   // Restart so a re-run with changed config takes effect (enable --now no-ops
   // when already running).
@@ -993,9 +969,8 @@ export const kickstartSupervisedDaemon = (
 
 /**
  * Restart path used by the binary updater after a swap. macOS kickstarts
- * launchd; a detached Linux daemon is respawned in place with a bounded
- * readiness owner (issue #1145 H5); a systemd unit returns false so the
- * caller can exit and let `RestartSec` relaunch.
+ * launchd; a detached Linux daemon is respawned in place; a systemd unit
+ * returns false so the caller can exit and let `RestartSec` relaunch.
  */
 /**
  * Outcome of {@link restartForUpdate}. `"keep"` means the replacement failed
@@ -1004,139 +979,28 @@ export const kickstartSupervisedDaemon = (
  */
 export type TRestartForUpdateResult = boolean | "keep";
 
-export type TRestartForUpdateDeps = TKickstartSupervisedDaemonDeps & {
-  /**
-   * Previous control/presence session id (for readiness). Defaults to the
-   * live control-channel session when available.
-   */
-  readonly previousControlSessionId?: string | null;
-  /** Override the detached readiness wait (tests). */
-  readonly awaitReady?: typeof awaitDetachedUpdateReady;
-  /** Override listen yield (tests). */
-  readonly yieldListen?: () => boolean;
-  /** Override listen restore (tests). */
-  readonly restoreListen?: () => unknown;
-  /** Override hold-journal yield (tests). */
-  readonly releaseJournal?: () => boolean;
-  /** Override hold-journal re-acquire (tests). */
-  readonly acquireJournal?: () => () => void;
-};
-
-/**
- * Detached self-update: yield listen + hold journal, spawn the replacement
- * (skipping detached-start.lock — replace path), wait for loopback + a NEW
- * control/presence session, then return true so the caller exits. On any
- * failure, kill the replacement, restore listen + journal + pidfile, and
- * return `"keep"`.
- */
-const spawnDetachedReplacementWithReadiness = async (
-  deps: TRestartForUpdateDeps,
-): Promise<TRestartForUpdateResult> => {
-  const previous = readLiveDetachedDaemon();
-  const previousPid = previous?.pid ?? process.pid;
-  let previousSession = deps.previousControlSessionId ?? null;
-  if (previousSession === null && deps.previousControlSessionId === undefined) {
-    try {
-      const { controlSessionId } = await import("./control-channel");
-      previousSession = controlSessionId();
-    } catch {
-      previousSession = null;
-    }
-  }
-
-  const yieldListen = deps.yieldListen ?? yieldListenPort;
-  const restoreListen = deps.restoreListen ?? restoreListenPort;
-  const releaseJournal = deps.releaseJournal ?? releaseHoldJournalLock;
-  const acquireJournal = deps.acquireJournal ?? acquireHoldJournalLock;
-  const awaitReady = deps.awaitReady ?? awaitDetachedUpdateReady;
-
-  // Yield listen BEFORE spawn so the replacement can bind immediately.
-  const yieldedListen = yieldListen();
-  const yieldedJournal = releaseJournal();
-  let replacement;
-  try {
-    replacement = startDetachedDaemon(serviceBinPath(), {
-      replace: true,
-      portYielded: true,
-    });
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    process.stderr.write(
-      `[openllm] detached self-update spawn failed; keeping current daemon (${detail})\n`,
-    );
-    if (yieldedListen) {
-      try {
-        restoreListen();
-      } catch (restoreError) {
-        process.stderr.write(
-          `[openllm] failed to restore listen after spawn failure (${restoreError instanceof Error ? restoreError.message : String(restoreError)})\n`,
-        );
-      }
-    }
-    if (yieldedJournal) {
-      try {
-        acquireJournal();
-      } catch {
-        // best-effort
-      }
-    }
-    if (previous !== null) {
-      try {
-        writeDetachedPidfile(previous);
-      } catch {
-        // best-effort
-      }
-    }
-    return "keep";
-  }
-
-  const ready = await awaitReady({
-    replacement,
-    previousPid,
-    previousControlSessionId: previousSession,
-  });
-  if (ready.ok) return true;
-
-  process.stderr.write(
-    `[openllm] detached self-update readiness failed (${ready.reason}: ${ready.detail}); keeping current daemon\n`,
-  );
-  terminateFailedReplacement(replacement);
-  if (previous !== null) {
-    try {
-      writeDetachedPidfile(previous);
-    } catch {
-      // best-effort
-    }
-  }
-  if (yieldedListen) {
-    try {
-      restoreListen();
-    } catch (restoreError) {
-      process.stderr.write(
-        `[openllm] failed to restore listen after readiness failure (${restoreError instanceof Error ? restoreError.message : String(restoreError)})\n`,
-      );
-    }
-  }
-  if (yieldedJournal) {
-    try {
-      acquireJournal();
-    } catch {
-      // best-effort
-    }
-  }
-  return "keep";
-};
-
-export const restartForUpdate = async (
-  deps: TRestartForUpdateDeps = {},
-): Promise<TRestartForUpdateResult> => {
+export const restartForUpdate = (
+  deps: TKickstartSupervisedDaemonDeps = {},
+): TRestartForUpdateResult => {
   if (isMac) return kickstartSupervisedDaemon(deps);
   const info = supervisorInfo();
+  const spawnReplacement = (): TRestartForUpdateResult => {
+    try {
+      startDetachedDaemon(serviceBinPath(), { replace: true });
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      process.stderr.write(
+        `[openllm] detached self-update spawn failed; keeping current daemon (${detail})\n`,
+      );
+      return "keep";
+    }
+  };
   if (info.kind === "detached" || readLiveDetachedDaemon() !== null) {
     // This process IS the live detached daemon (or its pidfile still points at
-    // one). Own replacement readiness; return "keep" on failure so this process
-    // stays up.
-    return spawnDetachedReplacementWithReadiness(deps);
+    // one). Spawn the replacement first; the caller exits afterwards — unless
+    // the spawn fails, in which case we must keep this process.
+    return spawnReplacement();
   }
   // Pidfile missing (e.g. cleared by a transient `ps` failure before the
   // null-read fix) but this process is still the serving daemon on the
@@ -1145,7 +1009,7 @@ export const restartForUpdate = async (
   // A unit file means systemd owns this install (e.g. the bus is briefly
   // unreachable): let `Restart=` relaunch it rather than racing a detached copy.
   if (info.kind === "none" && !existsSync(unitPath())) {
-    return spawnDetachedReplacementWithReadiness(deps);
+    return spawnReplacement();
   }
   return false;
 };

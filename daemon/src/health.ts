@@ -35,17 +35,6 @@ export type TDaemonHealth = {
    *  restart. */
   readonly installed_version: string | null;
   readonly port: number;
-  /**
-   * This process's pid. Detached self-update readiness uses it to prove the
-   * loopback answerer is the replacement, not the previous daemon.
-   */
-  readonly pid: number;
-  /**
-   * Relay control/presence session id after hello, or null until admitted.
-   * A successful detached replace must show a NEW session (not the previous
-   * daemon's) so readiness is more than "port bound".
-   */
-  readonly control_session_id: string | null;
   /** The per-child OS-sandbox posture from the boot capability probe
    *  (`sandboxState()`): "enforced" = risky children are wrapped. */
   readonly sandbox: TSandboxState;
@@ -73,11 +62,6 @@ export type TDaemonHealth = {
    * Secret-free; recovery is a session-gated dashboard reset, not API-key rotate.
    */
   readonly identity_conflict: boolean;
-  /**
-   * Relay hello/session admitted for this process. False when only a cloud
-   * channel ticket was minted — ticket alone is not admission.
-   */
-  readonly relay_admitted: boolean;
 };
 
 /**
@@ -89,8 +73,6 @@ export const buildHealth = (deps: {
   readonly version: string;
   readonly installedVersion: string | null;
   readonly port: number;
-  readonly pid: number;
-  readonly controlSessionId: string | null;
   readonly sandbox: TSandboxState;
   readonly cloudState: TCloudState;
   readonly keyConfigured: boolean;
@@ -98,13 +80,10 @@ export const buildHealth = (deps: {
   readonly bootAt: number;
   readonly now: number;
   readonly update: TUpdateLease | null;
-  readonly relayAdmitted?: boolean;
 }): TDaemonHealth => ({
   version: deps.version,
   installed_version: deps.installedVersion,
   port: deps.port,
-  pid: deps.pid,
-  control_session_id: deps.controlSessionId,
   sandbox: deps.sandbox,
   cloud_state: deps.cloudState,
   key_configured: deps.keyConfigured,
@@ -114,5 +93,4 @@ export const buildHealth = (deps: {
   keychain_spawns: keychainTelemetrySnapshot(),
   refresh_spawns: refreshTelemetrySnapshot(),
   identity_conflict: hasIdentityConflict(),
-  relay_admitted: deps.relayAdmitted === true,
 });

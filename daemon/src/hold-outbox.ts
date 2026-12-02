@@ -194,27 +194,6 @@ export const withExclusiveFlock = <T>(
   }
 };
 
-/**
- * Release callback for the hold-journal flock held by this process. Set by
- * {@link acquireHoldJournalLock}; cleared on release. Detached self-update
- * yields the flock before the replacement binds so two daemons never share
- * state, then re-acquires on a failed readiness fallback.
- */
-let heldHoldJournalRelease: (() => void) | null = null;
-
-/**
- * Drop the hold-journal flock this process holds (if any). Idempotent.
- * Returns whether a live release ran. Used by detached self-update so the
- * replacement can acquire the journal before the previous process exits.
- */
-export const releaseHoldJournalLock = (): boolean => {
-  const release = heldHoldJournalRelease;
-  if (release === null) return false;
-  heldHoldJournalRelease = null;
-  release();
-  return true;
-};
-
 /** The kernel releases this lock on process death; the file itself is never removed. */
 export const acquireHoldJournalLock = (
   libraryNames?: readonly string[],
@@ -249,10 +228,9 @@ export const acquireHoldJournalLock = (
     throw error;
   }
   let released = false;
-  const release = (): void => {
+  return () => {
     if (released) return;
     released = true;
-    if (heldHoldJournalRelease === release) heldHoldJournalRelease = null;
     try {
       ftruncateSync(fd, 0);
     } catch {
@@ -261,8 +239,6 @@ export const acquireHoldJournalLock = (
     closeSync(fd);
     library.close();
   };
-  heldHoldJournalRelease = release;
-  return release;
 };
 
 const syncDirectory = async (path: string): Promise<void> => {
