@@ -18,6 +18,7 @@ import type {
   TToolKind,
 } from "@openllmsh/sdk/protocol";
 import { suppressServedKindClientTools } from "@openllmsh/sdk/protocol";
+import { breakRecursiveSchemaRefs } from "@openllmsh/sdk/wire/lib/tool-schema";
 
 /** Official MSP turn input part (`TurnInputPart` in `@muse-code/sdk`). */
 export type TMuseInputPart =
@@ -80,7 +81,11 @@ export const museCallerToolsOf = (
     out.push({
       name,
       description: typeof description === "string" ? description : null,
-      parameters: parameters ?? { type: "object", properties: {} },
+      // Muse fails the whole turn on a recursive tool schema.
+      parameters:
+        parameters === undefined || parameters === null
+          ? { type: "object", properties: {} }
+          : breakRecursiveSchemaRefs(parameters),
     });
   }
   return { ok: true, tools: out };
