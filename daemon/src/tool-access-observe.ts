@@ -7,7 +7,7 @@ import {
 } from "@openllmsh/sdk/protocol";
 import type { TToolKindDecoding } from "@openllmsh/sdk/wire/lib/tool-kinds/types";
 import { logInfo } from "./logger";
-import { accountScopeOf } from "./permission-claim";
+import type { TAccountScope } from "./permission-claim";
 import { currentTeamGrantFieldsOf } from "./team-request-context";
 
 const ACCOUNT_TOOL_SCOPES: ReadonlySet<TToolScope> = new Set<TToolScope>([
@@ -21,13 +21,9 @@ const ACCOUNT_TOOL_SCOPES: ReadonlySet<TToolScope> = new Set<TToolScope>([
  * (`accountScopeOf`), and never on a request that arrived on a team grant.
  * Everything else, a missing claim included, is public.
  */
-export const toolScopesOf = async (
-  req: Request,
-): Promise<ReadonlySet<TToolScope>> => {
+export const toolScopesOf = (scope: TAccountScope): ReadonlySet<TToolScope> => {
   if (currentTeamGrantFieldsOf() !== null) return PUBLIC_TOOL_SCOPES;
-  return (await accountScopeOf(req)).scope === "account"
-    ? ACCOUNT_TOOL_SCOPES
-    : PUBLIC_TOOL_SCOPES;
+  return scope.scope === "account" ? ACCOUNT_TOOL_SCOPES : PUBLIC_TOOL_SCOPES;
 };
 
 export type TObserveToolAccessParams = {

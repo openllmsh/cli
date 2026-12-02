@@ -279,7 +279,8 @@ import {
 import type { TNativeTokens } from "./native-runtime/types";
 import { tokensFromResponse, ZERO_TOKENS } from "./native-runtime/types";
 import { runWithAccount } from "./op-context";
-import { requestingKeyOf } from "./permission-claim";
+import type { TAccountScope } from "./permission-claim";
+import { accountScopeOf, requestingKeyOf } from "./permission-claim";
 import { currentPlanRev } from "./plan-binding";
 import { clearPlanCache } from "./plan-cache";
 import { recordAttempt } from "./record-attempt";
@@ -2870,14 +2871,19 @@ const withFleetMiss = (localError: string, miss: TFleetMiss): string =>
 export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
   // The serving account's own features follow this scope (`isolate(scopes)`):
   // account only on a verified claim, never on a header or a caller's field.
-  const requestingKey = await requestingKeyOf(walkArgs.req);
-  return withRequestingKey(requestingKey, () => walkVerified(walkArgs));
+  const accountScope = await accountScopeOf(walkArgs.req);
+  return withRequestingKey(requestingKeyOf(accountScope), () =>
+    walkVerified(walkArgs, accountScope),
+  );
 };
 
-const walkVerified = async (walkArgs: TWalkArgs): Promise<Response> => {
+const walkVerified = async (
+  walkArgs: TWalkArgs,
+  accountScope: TAccountScope,
+): Promise<Response> => {
   const args: TWalkArgs = {
     ...walkArgs,
-    toolScopes: await toolScopesOf(walkArgs.req),
+    toolScopes: toolScopesOf(accountScope),
     toolDecoding: decodeToolKinds(
       toolWireOfSurface(walkArgs.surface),
       walkArgs.rawBody,
@@ -3289,7 +3295,8 @@ const walkPlan = async (
   let comeBackKey: string | null = null;
   // Error rows reported to the cloud by hop failures.
   let failureRows = 0;
-  // Rows written by quota skips: not failures, but still a row for the hop.
+  // Rows written by quota skips: not failures (so they never gate the
+  // tool-refusal 400), but still a row, which the come-back accounting counts.
   let quotaSkipRows = 0;
 
   let lastError: string | null = null;
@@ -3613,8 +3620,10 @@ const walkPlan = async (
       if (contextDemotionTarget !== null) return HOP_CONTINUE;
     }
     if (order.length === 0 && signedIn.length > 0) {
-      lastError = `${hop.provider}: no signed-in account with quota on this device`;
-      lastError = noteQuotaSkip(hop, lastError);
+      lastError = noteQuotaSkip(
+        hop,
+        `${hop.provider}: no signed-in account with quota on this device`,
+      );
     }
     // Same contract as the single-account auth gate: only a box with NO
     // signed-in account hands the hop to a fleet peer. A signed-in account
@@ -3821,8 +3830,7 @@ const walkPlan = async (
       now: gateNow,
     });
     if (decision.kind === "skip") {
-      lastError = decision.reason;
-      lastError = noteQuotaSkip(hop, lastError);
+      lastError = noteQuotaSkip(hop, decision.reason);
       // Quota skip advances to the next hop in THIS walk — the signed plan
       // is still valid for the burst. Busting the cache here forced a WAN
       // re-fetch on every subsequent request in the same interactive burst.
@@ -4990,7 +4998,7 @@ const walkPlan = async (
   }
   // An explicit selection refused a kind and nothing else failed or served:
   // surface the refusal itself, not a generic all-hops-failed.
-  if (toolRefusals.length > 0 && failureRows + quotaSkipRows === 0) {
+  if (toolRefusals.length > 0 && failureRows === 0) {
     return withHopTrailHeaders(
       errorJson(
         400,

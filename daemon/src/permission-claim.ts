@@ -100,16 +100,14 @@ export const loopbackClaimRevision = async (
 };
 
 /**
- * The key id of the same-user key whose request another device forwarded here, only from a
+ * The key id (from an already-resolved `accountScopeOf`) of the same-user key whose request another device forwarded here, only from a
  * claim that verified for this device as a daemon consumer on a tunnel OPEN.
  * Null for loopback, browsers, team legs and anything unverified.
  */
-export const requestingKeyOf = async (req: Request): Promise<string | null> => {
-  const scope = await accountScopeOf(req);
-  return scope.scope === "account" && scope.claim.consumer === "daemon"
+export const requestingKeyOf = (scope: TAccountScope): string | null =>
+  scope.scope === "account" && scope.claim.consumer === "daemon"
     ? scope.claim.key_id
     : null;
-};
 
 /**
  * The account scope of `req`: `account` only when a claim valid for this
