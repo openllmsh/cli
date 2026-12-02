@@ -44,7 +44,7 @@ const run = async (): Promise<void> => {
   // The systemd liveness timer's probe: one check, maybe one unit restart.
   if (first === "__liveness-probe") {
     const { runLivenessProbe } = await import("../daemon/src/liveness-watch");
-    await runLivenessProbe();
+    runLivenessProbe();
     process.exit(0);
   }
   if (first === "__self-update") {

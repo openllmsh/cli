@@ -2,11 +2,19 @@
  * Out-of-loop liveness for a systemd-supervised Linux daemon (#1145).
  *
  * `Restart=` only covers a daemon that exits. One that is alive but wedged
- * (event loop stuck, loopback silent) needs an owner outside its own
- * process. A user timer runs `openllm __liveness-probe` every 20s; after
- * {@link MISS_GRACE} straight loopback misses on an ACTIVE unit it restarts
- * `openllmd.service` — nothing else (never the box, never LUKS) — with
- * backoff and an hourly cap.
+ * needs an owner outside its own process. The decision rests on facts, not
+ * timing:
+ *
+ *  - The daemon, from the first line of `main`, keeps a progress counter in
+ *    `liveness.json` — `{pid, phase, seq}` — bumped from its event loop
+ *    ({@link startLivenessBeat}). `phase` is `starting` until loopback is
+ *    bound, then `serving`; a slow boot still counts up, so starting never
+ *    reads as a failure.
+ *  - A user timer runs `openllm __liveness-probe`, which compares systemd's
+ *    `MainPID` and that counter with what it saw last time. A new pid is a new
+ *    process: observe it. The same pid whose `seq` did not move (or that never
+ *    wrote one) made no progress. {@link STALL_LIMIT} such observations in a
+ *    row restart `openllmd.service` — nothing else, never the box or LUKS.
  *
  * The daemon installs and refreshes these units itself at boot
  * ({@link ensureLivenessWatch}), so every existing install — Routeboxes
@@ -18,32 +26,271 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { serviceEnvFilePath, servicePort, stateDir } from "./env";
+import { serviceEnvFilePath, stateDir } from "./env";
 
 export const LIVENESS_UNIT = "openllmd-watch.service";
 export const LIVENESS_TIMER = "openllmd-watch.timer";
 /** Hidden CLI subcommand the timer runs. */
 export const LIVENESS_PROBE_COMMAND = "__liveness-probe";
 
-/** Timer period. */
+/** Timer period. The daemon beats several times inside one period. */
 export const PROBE_INTERVAL_S = 20;
-/** Consecutive misses before a restart (~1 min — longer than an update restart). */
-export const MISS_GRACE = 3;
-const PROBE_TIMEOUT_MS = 3_000;
-const RESTART_BASE_MS = 10_000;
-const RESTART_MAX_MS = 5 * 60_000;
-/** Restarts per {@link RESTART_WINDOW_MS} before the watcher stands down. */
+const BEAT_INTERVAL_MS = 5_000;
+/** Consecutive no-progress observations of one pid before a restart. */
+export const STALL_LIMIT = 3;
+/** Restart cap — a bound on a loop, not part of detecting one. */
 export const RESTART_LIMIT = 6;
 const RESTART_WINDOW_MS = 60 * 60_000;
-/** A probe gap this large is suspend/resume, not a wedge: start counting over. */
-const CLOCK_JUMP_MS = 5 * 60_000;
+const RESTART_BASE_MS = 10_000;
+const RESTART_MAX_MS = 5 * 60_000;
 
 const unitDir = (): string => join(homedir(), ".config", "systemd", "user");
+const beatPath = (): string => join(stateDir(), "liveness.json");
+const watchStatePath = (): string => join(stateDir(), "liveness-watch.json");
+
+// ─── Daemon side: the progress counter ───────────────────────────────
+
+export type TLivenessPhase = "starting" | "serving";
+export type TLivenessBeat = {
+  readonly pid: number;
+  readonly phase: TLivenessPhase;
+  readonly seq: number;
+};
+
+let beatPhase: TLivenessPhase = "starting";
+let beatSeq = 0;
+
+const writeBeat = (): void => {
+  beatSeq += 1;
+  const beat: TLivenessBeat = {
+    pid: process.pid,
+    phase: beatPhase,
+    seq: beatSeq,
+  };
+  try {
+    const path = beatPath();
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(beat));
+    renameSync(tmp, path); // atomic: the probe never reads half a beat
+  } catch {
+    // best-effort; a missing beat only ever delays a restart decision
+  }
+};
+
+/**
+ * Called first thing in daemon `main`. Beats from the event loop, so a
+ * wedged loop stops counting. Linux only (the watcher's platform).
+ */
+export const startLivenessBeat = (): void => {
+  if (process.platform !== "linux") return;
+  try {
+    mkdirSync(stateDir(), { recursive: true });
+  } catch {
+    // best-effort
+  }
+  writeBeat();
+  setInterval(writeBeat, BEAT_INTERVAL_MS).unref();
+};
+
+/** Loopback is bound: report `serving` from the next beat on. */
+export const markLivenessServing = (): void => {
+  beatPhase = "serving";
+  if (process.platform === "linux") writeBeat();
+};
+
+// ─── Watcher side: the decision ──────────────────────────────────────
+
+export type TLivenessState = {
+  /** The pid and counter seen last time; null before the first look. */
+  readonly pid: number | null;
+  readonly seq: number | null;
+  readonly stalls: number;
+  /** Restart times inside the cap window. */
+  readonly restarts: readonly number[];
+};
+
+export type TLivenessStep = {
+  readonly kind:
+    | "idle"
+    | "observe"
+    | "progress"
+    | "stall"
+    | "backoff"
+    | "capped"
+    | "restart";
+};
+
+export const initialLivenessState: TLivenessState = {
+  pid: null,
+  seq: null,
+  stalls: 0,
+  restarts: [],
+};
+
+const restartDelayMs = (prior: number): number =>
+  Math.min(RESTART_MAX_MS, RESTART_BASE_MS * 2 ** Math.max(0, prior - 1));
+
+/**
+ * One observation's decision. Pure. `mainPid` null = the unit is not running
+ * a process (stopped, or systemd relaunching it): hands off. `beat` is the
+ * counter file's content, or null when absent / unreadable.
+ */
+export const advanceLiveness = (
+  prev: TLivenessState,
+  seen: {
+    readonly mainPid: number | null;
+    readonly beat: TLivenessBeat | null;
+    readonly now: number;
+  },
+): { readonly state: TLivenessState; readonly step: TLivenessStep } => {
+  const restarts = prev.restarts.filter(
+    (t) => seen.now - t < RESTART_WINDOW_MS,
+  );
+  if (seen.mainPid === null) {
+    return {
+      state: { pid: null, seq: null, stalls: 0, restarts },
+      step: { kind: "idle" },
+    };
+  }
+  const seq = seen.beat?.pid === seen.mainPid ? seen.beat.seq : null;
+  if (prev.pid !== seen.mainPid) {
+    // A new process: nothing to compare yet.
+    return {
+      state: { pid: seen.mainPid, seq, stalls: 0, restarts },
+      step: { kind: "observe" },
+    };
+  }
+  if (seq !== null && seq !== prev.seq) {
+    return {
+      state: { pid: seen.mainPid, seq, stalls: 0, restarts },
+      step: { kind: "progress" },
+    };
+  }
+  const stalls = prev.stalls + 1;
+  const held = { pid: seen.mainPid, seq, stalls, restarts };
+  if (stalls < STALL_LIMIT) return { state: held, step: { kind: "stall" } };
+  if (restarts.length >= RESTART_LIMIT) {
+    return { state: held, step: { kind: "capped" } };
+  }
+  const last = restarts.at(-1);
+  if (last !== undefined && seen.now - last < restartDelayMs(restarts.length)) {
+    return { state: held, step: { kind: "backoff" } };
+  }
+  return {
+    state: {
+      pid: null,
+      seq: null,
+      stalls: 0,
+      restarts: [...restarts, seen.now],
+    },
+    step: { kind: "restart" },
+  };
+};
+
+const readJson = (path: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+};
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null;
+
+const readBeat = (): TLivenessBeat | null => {
+  const raw = readJson(beatPath());
+  if (
+    !isRecord(raw) ||
+    typeof raw.pid !== "number" ||
+    typeof raw.seq !== "number" ||
+    (raw.phase !== "starting" && raw.phase !== "serving")
+  ) {
+    return null;
+  }
+  return { pid: raw.pid, seq: raw.seq, phase: raw.phase };
+};
+
+const readWatchState = (): TLivenessState => {
+  const raw = readJson(watchStatePath());
+  if (!isRecord(raw)) return initialLivenessState;
+  return {
+    pid: typeof raw.pid === "number" ? raw.pid : null,
+    seq: typeof raw.seq === "number" ? raw.seq : null,
+    stalls: typeof raw.stalls === "number" ? raw.stalls : 0,
+    restarts: Array.isArray(raw.restarts)
+      ? raw.restarts.filter((t): t is number => typeof t === "number")
+      : [],
+  };
+};
+
+/** systemd's MainPID for the daemon unit while it runs; null otherwise. */
+const unitMainPid = (): number | null => {
+  try {
+    const out = execFileSync(
+      "systemctl",
+      [
+        "--user",
+        "show",
+        "-p",
+        "ActiveState",
+        "-p",
+        "MainPID",
+        "openllmd.service",
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    if (!/^ActiveState=active$/m.test(out)) return null;
+    const pid = Number(/^MainPID=(\d+)$/m.exec(out)?.[1] ?? 0);
+    return pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+};
+
+const tryRun = (cmd: string, args: readonly string[]): boolean => {
+  try {
+    execFileSync(cmd, args as string[], { stdio: "ignore", timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The timer's entry point: one observation, one decision, state persisted. */
+export const runLivenessProbe = (): TLivenessStep => {
+  const beat = readBeat();
+  const { state, step } = advanceLiveness(readWatchState(), {
+    mainPid: unitMainPid(),
+    beat,
+    now: Date.now(),
+  });
+  try {
+    mkdirSync(stateDir(), { recursive: true });
+    writeFileSync(watchStatePath(), JSON.stringify(state));
+  } catch {
+    // best-effort
+  }
+  if (step.kind === "restart") {
+    process.stderr.write(
+      `[openllm] daemon made no progress (${beat?.phase ?? "no beat"}); restarting openllmd.service\n`,
+    );
+    tryRun("systemctl", ["--user", "restart", "openllmd.service"]);
+  } else if (step.kind === "capped") {
+    process.stderr.write(
+      `[openllm] daemon still stuck after ${RESTART_LIMIT} restarts this hour; standing down\n`,
+    );
+  }
+  return step;
+};
+
+// ─── Units ───────────────────────────────────────────────────────────
 
 export const renderLivenessUnits = (
   binPath: string,
@@ -68,15 +315,6 @@ AccuracySec=1
 WantedBy=timers.target
 `,
 });
-
-const tryRun = (cmd: string, args: readonly string[]): boolean => {
-  try {
-    execFileSync(cmd, args as string[], { stdio: "ignore", timeout: 10_000 });
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 /**
  * Install (or refresh) the watcher next to an existing `openllmd.service`.
@@ -115,129 +353,4 @@ export const removeLivenessWatch = (): void => {
   for (const name of [LIVENESS_UNIT, LIVENESS_TIMER]) {
     rmSync(join(unitDir(), name), { force: true });
   }
-};
-
-export type TLivenessState = {
-  readonly misses: number;
-  readonly lastProbeAt: number | null;
-  /** Restart times inside the rate-limit window. */
-  readonly restarts: readonly number[];
-};
-
-export type TLivenessStep =
-  | { readonly kind: "idle" | "ok" | "miss" | "backoff" | "capped" }
-  | { readonly kind: "restart" };
-
-const restartDelayMs = (prior: number): number =>
-  Math.min(RESTART_MAX_MS, RESTART_BASE_MS * 2 ** Math.max(0, prior - 1));
-
-/**
- * One probe's decision. Pure. `unitActive` false (stopped on purpose, or
- * systemd already relaunching) means hands off and start counting over.
- */
-export const advanceLiveness = (
-  prev: TLivenessState,
-  probe: {
-    readonly unitActive: boolean;
-    readonly loopbackOk: boolean;
-    readonly now: number;
-  },
-): { readonly state: TLivenessState; readonly step: TLivenessStep } => {
-  const { now } = probe;
-  const restarts = prev.restarts.filter((t) => now - t < RESTART_WINDOW_MS);
-  const jumped =
-    prev.lastProbeAt !== null && now - prev.lastProbeAt >= CLOCK_JUMP_MS;
-  const base = { restarts, lastProbeAt: now };
-  if (!probe.unitActive) {
-    return { state: { ...base, misses: 0 }, step: { kind: "idle" } };
-  }
-  if (probe.loopbackOk) {
-    return { state: { ...base, misses: 0 }, step: { kind: "ok" } };
-  }
-  const misses = (jumped ? 0 : prev.misses) + 1;
-  if (misses < MISS_GRACE) {
-    return { state: { ...base, misses }, step: { kind: "miss" } };
-  }
-  if (restarts.length >= RESTART_LIMIT) {
-    return { state: { ...base, misses }, step: { kind: "capped" } };
-  }
-  const last = restarts.at(-1);
-  if (last !== undefined && now - last < restartDelayMs(restarts.length)) {
-    return { state: { ...base, misses }, step: { kind: "backoff" } };
-  }
-  return {
-    state: { ...base, misses: 0, restarts: [...restarts, now] },
-    step: { kind: "restart" },
-  };
-};
-
-const statePath = (): string => join(stateDir(), "liveness-watch.json");
-
-const readState = (): TLivenessState => {
-  try {
-    const raw = JSON.parse(readFileSync(statePath(), "utf8")) as Partial<
-      Record<keyof TLivenessState, unknown>
-    >;
-    return {
-      misses: typeof raw.misses === "number" ? raw.misses : 0,
-      lastProbeAt: typeof raw.lastProbeAt === "number" ? raw.lastProbeAt : null,
-      restarts: Array.isArray(raw.restarts)
-        ? raw.restarts.filter((t): t is number => typeof t === "number")
-        : [],
-    };
-  } catch {
-    return { misses: 0, lastProbeAt: null, restarts: [] };
-  }
-};
-
-const unitIsActive = (): boolean => {
-  try {
-    return (
-      execFileSync("systemctl", ["--user", "is-active", "openllmd.service"], {
-        encoding: "utf8",
-        timeout: 10_000,
-      }).trim() === "active"
-    );
-  } catch {
-    return false;
-  }
-};
-
-const loopbackAnswers = async (): Promise<boolean> => {
-  try {
-    const res = await fetch(`http://127.0.0.1:${servicePort()}/status`, {
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-};
-
-/** The timer's entry point: one probe, one decision, state persisted. */
-export const runLivenessProbe = async (): Promise<TLivenessStep> => {
-  const unitActive = unitIsActive();
-  const loopbackOk = unitActive && (await loopbackAnswers());
-  const { state, step } = advanceLiveness(readState(), {
-    unitActive,
-    loopbackOk,
-    now: Date.now(),
-  });
-  try {
-    mkdirSync(stateDir(), { recursive: true });
-    writeFileSync(statePath(), JSON.stringify(state));
-  } catch {
-    // best-effort
-  }
-  if (step.kind === "restart") {
-    process.stderr.write(
-      "[openllm] daemon loopback unresponsive; restarting openllmd.service\n",
-    );
-    tryRun("systemctl", ["--user", "restart", "openllmd.service"]);
-  } else if (step.kind === "capped") {
-    process.stderr.write(
-      `[openllm] daemon still unresponsive after ${RESTART_LIMIT} restarts this hour; standing down\n`,
-    );
-  }
-  return step;
 };
