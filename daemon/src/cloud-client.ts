@@ -49,6 +49,7 @@ import {
 import { Option, Schema } from "effect";
 import { clientFieldsForRecord } from "./client-request-context";
 import { daemonEnv, deviceId } from "./env";
+import { forwardedFromFieldsForRecord } from "./forwarded-from-context";
 import { enqueueHoldRecord } from "./hold-outbox";
 import {
   clearIdentityConflictRecord,
@@ -690,10 +691,14 @@ export const recordRequest = async (
 ): Promise<void> => {
   // Stamp the client that sent the request (read from the request's own
   // context, so a record made after its stream ends still carries it).
-  const row: TDaemonRecordRequest =
-    inputRow.client_kind === undefined
+  const row: TDaemonRecordRequest = {
+    ...(inputRow.client_kind === undefined
       ? { ...inputRow, ...clientFieldsForRecord() }
-      : inputRow;
+      : inputRow),
+    ...(inputRow.forwarded_from_key_id === undefined
+      ? forwardedFromFieldsForRecord()
+      : {}),
+  };
   if (row.hold_nonce !== undefined) {
     await enqueueHoldRecord(row, origin ?? null, postRecord);
     return;

@@ -46,6 +46,7 @@ import type {
   TCooldownReason,
   TDaemonRecordRequest,
   TFleetDeclineCause,
+  TFleetOutcome,
   TModelCaps,
   TModelSettings,
   TProviderToolRecord,
@@ -255,6 +256,7 @@ import { authReasonCodeForRefreshError } from "./delegation/refresh";
 import type { TProviderDelegate } from "./delegation/types";
 import { stateDir } from "./env";
 import { forwardToCloud } from "./forward";
+import { bindForwardedFrom } from "./forwarded-from-context";
 import {
   allAccountsCoolingDown,
   clearHopCooldown,
@@ -278,6 +280,7 @@ import {
 import type { TNativeTokens } from "./native-runtime/types";
 import { tokensFromResponse, ZERO_TOKENS } from "./native-runtime/types";
 import { runWithAccount } from "./op-context";
+import { forwardedFromKeyOf } from "./permission-claim";
 import { currentPlanRev } from "./plan-binding";
 import { clearPlanCache } from "./plan-cache";
 import { recordAttempt } from "./record-attempt";
@@ -2709,9 +2712,9 @@ const tryFleetTunnel = async (
   hop: THop,
   args: TWalkArgs,
   hopTrail: THopTrailEntry[],
-): Promise<Response | null> => {
+): Promise<Response | TFleetMiss> => {
   if (args.req.headers.get(TUNNELED_REQUEST_HEADER) === TUNNELED_REQUEST_VALUE)
-    return null;
+    return { missReason: null, outcome: null };
   let peers = fleetSubscriptionServersFor(hop.provider);
   if (peers.length === 0 && (await refreshFleetPeersAfterMiss()))
     peers = fleetSubscriptionServersFor(hop.provider);
@@ -2722,11 +2725,17 @@ const tryFleetTunnel = async (
       provider: hop.provider,
       snapshot_age_ms: appliedAt === 0 ? null : Date.now() - appliedAt,
     });
-    return null;
+    return {
+      missReason: "no other online device serves it",
+      outcome: "no_peer",
+    };
   }
   const clientWantsStream =
     (args.rawBody as { stream?: unknown } | null)?.stream === true;
   const attempted = new Set<string>();
+  // Peer outcomes in try order, so the hop's recorded error says what the
+  // fleet did instead of only this device's own miss (#1146).
+  const peerOutcomes: string[] = [];
   let refreshedAfterExhaustion = false;
   while (true) {
     for (const peerKeyId of rankFleetPeers(hop.provider, hop.modelId, peers)) {
@@ -2780,11 +2789,15 @@ const tryFleetTunnel = async (
           if (args.req.signal.aborted)
             return errorJson(499, "client aborted request");
           recordFleetPeerOutcome(hop.provider, peerKeyId, false, hop.modelId);
+          const declineCause = isFleetDeclineCause(decline)
+            ? decline
+            : "unknown";
+          peerOutcomes.push(`${peerKeyId} declined (${declineCause})`);
           logWarn("fleet", "Another device declined this provider.", {
             outcome: "peer_declined",
             provider: hop.provider,
             peer_key_id: peerKeyId,
-            cause: isFleetDeclineCause(decline) ? decline : "unknown",
+            cause: declineCause,
           });
           continue;
         }
@@ -2801,6 +2814,7 @@ const tryFleetTunnel = async (
           error instanceof PreDispatchTunnelError ? error.causeCode : undefined;
         const reason = `${fleetTunnelErrorReason(error)}${cause === undefined ? "" : ` (${cause})`}`;
         hopTrail.push({ modelId: hop.modelId, provider: hop.provider, reason });
+        peerOutcomes.push(`${peerKeyId} unreachable (${reason})`);
         logWarn("fleet", "Couldn't reach another device for this provider.", {
           outcome: "tunnel_failed",
           provider: hop.provider,
@@ -2819,12 +2833,29 @@ const tryFleetTunnel = async (
     refreshedAfterExhaustion = true;
     peers = fleetSubscriptionServersFor(hop.provider);
   }
-  return null;
+  return peerOutcomes.length === 0
+    ? { missReason: "no other online device serves it", outcome: "no_peer" }
+    : {
+        missReason: `other devices failed: ${peerOutcomes.join(", ")}`,
+        outcome: "peers_failed",
+      };
 };
+
+/** Why the fleet couldn't serve a hop; null when it was not allowed to try. */
+type TFleetMiss = {
+  readonly missReason: string | null;
+  readonly outcome: TFleetOutcome | null;
+};
+
+/** The hop's error after a local miss: the local cause plus the fleet's. */
+const withFleetMiss = (localError: string, miss: TFleetMiss): string =>
+  miss.missReason === null ? localError : `${localError}; ${miss.missReason}`;
 
 export const runWalker = async (walkArgs: TWalkArgs): Promise<Response> => {
   // The serving account's own features follow this scope (`isolate(scopes)`):
   // account only on a verified claim, never on a header or a caller's field.
+  const forwardedFrom = await forwardedFromKeyOf(walkArgs.req);
+  if (forwardedFrom !== null) bindForwardedFrom(forwardedFrom);
   const args: TWalkArgs = {
     ...walkArgs,
     toolScopes: await toolScopesOf(walkArgs.req),
@@ -3262,6 +3293,7 @@ const walkPlan = async (
     reason: string,
     status?: number,
     cooldownReason?: TCooldownReason,
+    fleetOutcome?: TFleetOutcome | null,
   ): void => {
     failureRows += 1;
     report(
@@ -3273,6 +3305,9 @@ const walkPlan = async (
         latency_ms: Date.now() - args.startedAt,
         endpoint: args.endpoint,
         error: reason,
+        ...(fleetOutcome === null || fleetOutcome === undefined
+          ? {}
+          : { fleet_outcome: fleetOutcome }),
         ...(cooldownReason !== undefined && siblingAccountsRemaining === 0
           ? { cooldown_reason: cooldownReason }
           : {}),
@@ -3298,6 +3333,7 @@ const walkPlan = async (
     status?: number,
     cooldownReason?: TCooldownReason,
     recoverAtMs?: number,
+    fleetOutcome?: TFleetOutcome | null,
   ): void => {
     hopTrail.push({
       modelId: hop.modelId,
@@ -3329,7 +3365,7 @@ const walkPlan = async (
         args.onAuthCooldownStatusPush?.();
       }
     }
-    reportHopFailure(hop, reason, status, cooldownReason);
+    reportHopFailure(hop, reason, status, cooldownReason, fleetOutcome);
   };
   // `winner` is the hop that produced a SUCCESS response: it is reported as
   // `x-openllm-resolved-model: <provider>/<model>` + the fallback count, the
@@ -3444,7 +3480,7 @@ const walkPlan = async (
           servedLocally: false,
         };
       const tunneled = await tryFleetTunnel(hop, args, hopTrail);
-      if (tunneled !== null) {
+      if (tunneled instanceof Response) {
         return { response: tunneled, servedLocally: false };
       }
     }
@@ -3519,8 +3555,17 @@ const walkPlan = async (
         servedLocally: false,
       };
     const tunneled = await tryFleetTunnel(hop, args, hopTrail);
-    if (tunneled !== null) return { response: tunneled, servedLocally: false };
-    addHopFailure(hop, lastError);
+    if (tunneled instanceof Response)
+      return { response: tunneled, servedLocally: false };
+    lastError = withFleetMiss(lastError, tunneled);
+    addHopFailure(
+      hop,
+      lastError,
+      undefined,
+      undefined,
+      undefined,
+      tunneled.outcome,
+    );
     return HOP_CONTINUE;
   };
   // Context skips preserve priority without permanently excluding a model:
@@ -3619,10 +3664,18 @@ const walkPlan = async (
           servedLocally: false,
         };
       const tunneled = await tryFleetTunnel(hop, args, hopTrail);
-      if (tunneled !== null) {
+      if (tunneled instanceof Response) {
         return { response: tunneled, servedLocally: false };
       }
-      addHopFailure(hop, lastError);
+      lastError = withFleetMiss(lastError, tunneled);
+      addHopFailure(
+        hop,
+        lastError,
+        undefined,
+        undefined,
+        undefined,
+        tunneled.outcome,
+      );
       return HOP_CONTINUE;
     }
 
@@ -3681,7 +3734,7 @@ const walkPlan = async (
           servedLocally: false,
         };
       const tunneled = await tryFleetTunnel(hop, args, hopTrail);
-      if (tunneled !== null) {
+      if (tunneled instanceof Response) {
         return { response: tunneled, servedLocally: false };
       }
     }

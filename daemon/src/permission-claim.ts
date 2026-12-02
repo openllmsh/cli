@@ -100,6 +100,20 @@ export const loopbackClaimRevision = async (
 };
 
 /**
+ * The key id of the device that forwarded `req` to this one, only from a
+ * claim that verified for this device as a daemon consumer on a tunnel OPEN.
+ * Null for loopback, browsers, team legs and anything unverified.
+ */
+export const forwardedFromKeyOf = async (
+  req: Request,
+): Promise<string | null> => {
+  const scope = await accountScopeOf(req);
+  return scope.scope === "account" && scope.claim.consumer === "daemon"
+    ? scope.claim.key_id
+    : null;
+};
+
+/**
  * The account scope of `req`: `account` only when a claim valid for this
  * device, user and arrival grants `provider_account.use`; `public` otherwise
  * (no claim, a bad or expired one, a team leg, an unconfigured daemon).
