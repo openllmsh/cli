@@ -513,16 +513,22 @@ export const formatDetachedSurvivorStartError = (
  */
 const startLinux = (binPath: string): "systemd" | "detached" => {
   mkdirSync(stateDir(), { recursive: true });
-  const startDetached = (): "detached" => {
+  const refuseDetached = (): void => {
     if (isRoutebox() || process.env.OPENLLM_REQUIRE_BOOT_PERSISTENT === "1") {
       throw new Error(
         "a boot-persistent systemd user unit is required here; refusing the detached fallback",
       );
     }
+  };
+  const startDetached = (): "detached" => {
+    refuseDetached();
     startDetachedDaemon(binPath);
     return "detached";
   };
   if (!systemdUserBusAvailable()) {
+    // Refuse before the teardown below: a bus that is only briefly down must
+    // not cost an always-on box its unit file.
+    refuseDetached();
     // Best-effort: tear down a leftover unit that would fight for the port
     // even when the bus probe failed closed for us (ignore failure).
     tryRun("systemctl", ["--user", "disable", "--now", "openllmd.service"]);
