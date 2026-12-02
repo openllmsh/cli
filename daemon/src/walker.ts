@@ -2708,6 +2708,15 @@ const fleetTunnelErrorReason = (error: unknown): string =>
  * tunnel fails before the response head. Each miss is logged (`no_peer`
  * with the snapshot age, `tunnel_failed` with the peer and reason).
  */
+const summarizePeerOutcomes = (outcomes: readonly string[]): string => {
+  const counts = new Map<string, number>();
+  for (const outcome of outcomes)
+    counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+  return [...counts]
+    .map(([outcome, count]) => (count > 1 ? `${count}× ${outcome}` : outcome))
+    .join(", ");
+};
+
 const tryFleetTunnel = async (
   hop: THop,
   args: TWalkArgs,
@@ -2734,7 +2743,8 @@ const tryFleetTunnel = async (
     (args.rawBody as { stream?: unknown } | null)?.stream === true;
   const attempted = new Set<string>();
   // Peer outcomes in try order, so the hop's recorded error says what the
-  // fleet did instead of only this device's own miss (#1146).
+  // fleet did instead of only this device's own miss (#1146). No key ids:
+  // this text reaches the API caller; the logs and hopTrail name the peer.
   const peerOutcomes: string[] = [];
   let refreshedAfterExhaustion = false;
   while (true) {
@@ -2792,7 +2802,7 @@ const tryFleetTunnel = async (
           const declineCause = isFleetDeclineCause(decline)
             ? decline
             : "unknown";
-          peerOutcomes.push(`${peerKeyId} declined (${declineCause})`);
+          peerOutcomes.push(`declined (${declineCause})`);
           logWarn("fleet", "Another device declined this provider.", {
             outcome: "peer_declined",
             provider: hop.provider,
@@ -2814,7 +2824,7 @@ const tryFleetTunnel = async (
           error instanceof PreDispatchTunnelError ? error.causeCode : undefined;
         const reason = `${fleetTunnelErrorReason(error)}${cause === undefined ? "" : ` (${cause})`}`;
         hopTrail.push({ modelId: hop.modelId, provider: hop.provider, reason });
-        peerOutcomes.push(`${peerKeyId} unreachable (${reason})`);
+        peerOutcomes.push(`unreachable (${reason})`);
         logWarn("fleet", "Couldn't reach another device for this provider.", {
           outcome: "tunnel_failed",
           provider: hop.provider,
@@ -2842,7 +2852,7 @@ const tryFleetTunnel = async (
     missReason:
       peerOutcomes.length === 0
         ? "other devices failed"
-        : `other devices failed: ${peerOutcomes.join(", ")}`,
+        : `other devices failed: ${summarizePeerOutcomes(peerOutcomes)}`,
     outcome: "peers_failed",
   };
 };
@@ -3333,6 +3343,27 @@ const walkPlan = async (
     // the same rate-limited leader for the rest of the 45s TTL.
     clearPlanCache();
   };
+  // The fleet's miss for the hop being served right now. Scoped to one
+  // serve call (see `scopedFleetMiss`) so it never reaches a later hop or a
+  // later serve of the same hop.
+  let fleetMissOfHop: { readonly hop: THop; readonly miss: TFleetMiss } | null =
+    null;
+  const fleetMissFor = (hop: THop): TFleetMiss | null =>
+    fleetMissOfHop !== null && fleetMissOfHop.hop === hop
+      ? fleetMissOfHop.miss
+      : null;
+  const scopedFleetMiss =
+    <TArgs extends unknown[], TResult>(
+      serve: (...args: TArgs) => Promise<TResult>,
+    ): ((...args: TArgs) => Promise<TResult>) =>
+    async (...args: TArgs): Promise<TResult> => {
+      const outer = fleetMissOfHop;
+      try {
+        return await serve(...args);
+      } finally {
+        fleetMissOfHop = outer;
+      }
+    };
   const addHopFailure = (
     hop: THop,
     reason: string,
@@ -3341,6 +3372,13 @@ const walkPlan = async (
     recoverAtMs?: number,
     fleetOutcome?: TFleetOutcome | null,
   ): void => {
+    // A failure of the hop whose fleet attempt just missed carries that miss.
+    const miss = fleetOutcome === undefined ? fleetMissFor(hop) : null;
+    if (miss !== null && miss.outcome !== null) {
+      fleetOutcome = miss.outcome;
+      if (miss.missReason !== null && !reason.includes(miss.missReason))
+        reason = withFleetMiss(reason, miss);
+    }
     hopTrail.push({
       modelId: hop.modelId,
       provider: hop.provider,
@@ -3454,7 +3492,7 @@ const walkPlan = async (
   // A single-account provider takes the original path unchanged.
   const subscriptionAccounts = (provider: string): readonly number[] =>
     isOAuthSlug(provider) ? accountIndexes(provider) : [DEFAULT_ACCOUNT_INDEX];
-  const serveSubscriptionAccounts = async (
+  const serveSubscriptionAccountsBody = async (
     hop: THop,
     finalHop: boolean,
     opts: { readonly forceContextAttempt: boolean },
@@ -3468,6 +3506,7 @@ const walkPlan = async (
     }
     const { signedIn, fallbackIndex } = plan;
     let order: readonly number[] = plan.ranked;
+
     // Never-drop-all: on the FINAL hop, when every signed-in account is
     // cooled or exhausted, still dial the least-bad one for a real error
     // (pinned → most remaining trusted quota → lowest index).
@@ -3489,6 +3528,7 @@ const walkPlan = async (
       if (tunneled instanceof Response) {
         return { response: tunneled, servedLocally: false };
       }
+      fleetMissOfHop = { hop, miss: tunneled };
     }
     if (order.length === 0 && finalHop && fallbackIndex !== undefined) {
       order = [fallbackIndex];
@@ -3544,11 +3584,17 @@ const walkPlan = async (
     }
     if (order.length === 0 && signedIn.length > 0) {
       lastError = `${hop.provider}: no signed-in account with quota on this device`;
-      hopTrail.push({
-        modelId: hop.modelId,
-        provider: hop.provider,
-        reason: lastError,
-      });
+      const miss = fleetMissFor(hop);
+      if (miss !== null && miss.outcome !== null) {
+        lastError = withFleetMiss(lastError, miss);
+        addHopFailure(hop, lastError);
+      } else {
+        hopTrail.push({
+          modelId: hop.modelId,
+          provider: hop.provider,
+          reason: lastError,
+        });
+      }
     }
     // Same contract as the single-account auth gate: only a box with NO
     // signed-in account hands the hop to a fleet peer. A signed-in account
@@ -3574,6 +3620,7 @@ const walkPlan = async (
     );
     return HOP_CONTINUE;
   };
+  const serveSubscriptionAccounts: typeof serveSubscriptionAccountsBody = scopedFleetMiss(serveSubscriptionAccountsBody);
   // Context skips preserve priority without permanently excluding a model:
   // once ordinary candidates are exhausted, retry the skipped candidates once
   // in original order with the heuristic bypassed. The final forced candidate
@@ -3637,7 +3684,7 @@ const walkPlan = async (
   // this helper. Returns a committed raw Response (the caller wraps it with
   // `withHopTrailHeaders`) or {@link HOP_CONTINUE} meaning "keep walking" (the
   // extracted stand-in for a `continue`).
-  const serveSubscriptionHop = async (
+  const serveSubscriptionHopBody = async (
     hop: THop,
     finalHop: boolean,
     opts: {
@@ -3743,6 +3790,7 @@ const walkPlan = async (
       if (tunneled instanceof Response) {
         return { response: tunneled, servedLocally: false };
       }
+      fleetMissOfHop = { hop, miss: tunneled };
     }
     const decision = quotaGateDecision({
       snapshot: gateSnapshot,
@@ -3753,11 +3801,17 @@ const walkPlan = async (
     });
     if (decision.kind === "skip") {
       lastError = decision.reason;
-      hopTrail.push({
-        modelId: hop.modelId,
-        provider: hop.provider,
-        reason: decision.reason,
-      });
+      const miss = fleetMissFor(hop);
+      if (miss !== null && miss.outcome !== null) {
+        lastError = withFleetMiss(lastError, miss);
+        addHopFailure(hop, lastError);
+      } else {
+        hopTrail.push({
+          modelId: hop.modelId,
+          provider: hop.provider,
+          reason: decision.reason,
+        });
+      }
       // Quota skip advances to the next hop in THIS walk — the signed plan
       // is still valid for the burst. Busting the cache here forced a WAN
       // re-fetch on every subsequent request in the same interactive burst.
@@ -4231,6 +4285,7 @@ const walkPlan = async (
     );
     return HOP_CONTINUE;
   };
+  const serveSubscriptionHop: typeof serveSubscriptionHopBody = scopedFleetMiss(serveSubscriptionHopBody);
   const forwardCloudHop = async (
     hop: THop,
     finalHop: boolean,
