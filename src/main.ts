@@ -41,6 +41,12 @@ const run = async (): Promise<void> => {
   }
   // The detached launch-check child: converge quietly unless a running
   // daemon owns updates on this machine, then exit.
+  // The systemd liveness timer's probe: one check, maybe one unit restart.
+  if (first === "__liveness-probe") {
+    const { runLivenessProbe } = await import("../daemon/src/liveness-watch");
+    await runLivenessProbe();
+    process.exit(0);
+  }
   if (first === "__self-update") {
     const { runLaunchUpdateChild } = await import("./launch-update");
     await runLaunchUpdateChild();

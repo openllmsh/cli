@@ -112,7 +112,7 @@ import {
 import { probeSandboxCapability } from "./sandbox/exec";
 import { recordSandboxState, sandboxState } from "./sandbox/landlock";
 import { beginRequest, endRequest, trackBodyDone } from "./self-update";
-import { migrateLegacyInstall } from "./service";
+import { ensureServiceLivenessWatch, migrateLegacyInstall } from "./service";
 import { reconcileSessionHostsAtBoot } from "./session-host";
 import { convergeBinary, currentUpdate, watchUpdateLease } from "./updater";
 import { enableUsagePersistence } from "./usage-cache";
@@ -182,6 +182,9 @@ export const main = async (): Promise<void> => {
   // Converge a pre-merge two-binary install (real `openllmd` file, units that
   // exec bare `openllmd`) onto the single `openllm daemon` binary.
   migrateLegacyInstall();
+  // Out-of-loop restart for a wedged daemon (#1145); refreshed every boot so
+  // existing installs pick it up with their next update.
+  ensureServiceLivenessWatch();
 
   // RTC native-crash breaker (right after the crash-loop guard, before the
   // costly sandbox/FFI work). If this host has died to a Bun/werift native fault

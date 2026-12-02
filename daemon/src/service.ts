@@ -64,6 +64,7 @@ import { hardenMacBinary } from "./harden-binary";
 import type { TDaemonHealth } from "./health";
 import { waitForHoldJournalRelease } from "./hold-outbox";
 import { hasRecordedIdentityConflict } from "./identity-state";
+import { ensureLivenessWatch, removeLivenessWatch } from "./liveness-watch";
 import { isRoutebox } from "./routebox";
 import { DAEMON_VERSION } from "./version";
 
@@ -110,6 +111,17 @@ const legacyBinPath = (): string => join(stateDir(), "bin", "openllmd");
  *  running compiled binary. */
 const serviceBinPath = (): string =>
   existsSync(managedBinPath()) ? managedBinPath() : process.execPath;
+
+/**
+ * Boot hook: keep the systemd liveness watcher installed and current beside
+ * `openllmd.service`, so a wedged daemon is restarted on every existing
+ * install after its next update. Compiled binaries only — a source run must
+ * never repoint the user's real units at itself.
+ */
+export const ensureServiceLivenessWatch = (): void => {
+  if (DAEMON_VERSION === "0.0.0-dev") return;
+  ensureLivenessWatch(serviceBinPath());
+};
 
 /** Whether two paths name the same file (device + inode), following symlinks.
  *  Compares identity, not path strings — `/tmp` vs `/private/tmp`, a symlinked
@@ -1066,7 +1078,8 @@ export const serviceUninstall = (): TServiceUninstallResult => {
       `[openllm] detached daemon ${who} is still running; stop it and re-run uninstall\n`,
     );
   }
-  // 2. Remove the registration file itself.
+  // 2. Remove the registration file itself (and the Linux liveness watcher).
+  removeLivenessWatch();
   const path = isMac ? plistPath() : unitPath();
   const existed = existsSync(path);
   rmSync(path, { force: true });
