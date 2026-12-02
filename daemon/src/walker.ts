@@ -3295,9 +3295,6 @@ const walkPlan = async (
   let comeBackKey: string | null = null;
   // Error rows reported to the cloud by hop failures.
   let failureRows = 0;
-  // Rows written by quota skips: not failures (so they never gate the
-  // tool-refusal 400), but still a row, which the come-back accounting counts.
-  let quotaSkipRows = 0;
 
   let lastError: string | null = null;
   let firstTerminalResponse: Response | null = null;
@@ -3316,14 +3313,14 @@ const walkPlan = async (
       accountHash ?? undefined,
     );
   };
-  // The failure's cloud row alone: no row count, no plan-cache bust.
-  const writeHopFailureRecord = (
+  const reportHopFailure = (
     hop: THop,
     reason: string,
     status?: number,
     cooldownReason?: TCooldownReason,
     fleetOutcome?: TFleetOutcome | null,
   ): void => {
+    failureRows += 1;
     report(
       {
         model: hop.modelId,
@@ -3346,16 +3343,6 @@ const walkPlan = async (
       accountHashByProvider.get(hop.provider) ?? undefined,
       { sent: true, usage: null, definiteProviderError: false },
     );
-  };
-  const reportHopFailure = (
-    hop: THop,
-    reason: string,
-    status?: number,
-    cooldownReason?: TCooldownReason,
-    fleetOutcome?: TFleetOutcome | null,
-  ): void => {
-    failureRows += 1;
-    writeHopFailureRecord(hop, reason, status, cooldownReason, fleetOutcome);
     // Another local account of this provider can still serve the model: the
     // failure cooled only this account, so the plan stays valid.
     if (siblingAccountsRemaining > 0) return;
@@ -3433,8 +3420,8 @@ const walkPlan = async (
     }
     reportHopFailure(hop, reason, status, cooldownReason, fleetOutcome);
   };
-  // A quota skip trails the hop and, when the fleet missed it, records that
-  // miss. It is not a failure: no `failureRows`, no plan-cache bust.
+  // A quota skip trails the hop with the fleet's miss, if any. It is not a
+  // failure: no cloud row, no `failureRows`, no plan-cache bust.
   const noteQuotaSkip = (hop: THop, localReason: string): string => {
     const miss = fleetMissFor(hop);
     const reason =
@@ -3442,10 +3429,6 @@ const walkPlan = async (
         ? withFleetMiss(localReason, miss)
         : localReason;
     hopTrail.push({ modelId: hop.modelId, provider: hop.provider, reason });
-    if (miss !== null && miss.outcome !== null) {
-      quotaSkipRows += 1;
-      writeHopFailureRecord(hop, reason, undefined, undefined, miss.outcome);
-    }
     return reason;
   };
   // `winner` is the hop that produced a SUCCESS response: it is reported as
@@ -4888,7 +4871,7 @@ const walkPlan = async (
   const comeBackFailed: Array<(typeof kindDeclines)[number]> = [];
   for (const decline of kindDeclines) {
     if (args.req.signal.aborted) break;
-    const rowsBefore = failureRows + quotaSkipRows;
+    const rowsBefore = failureRows;
     args = argsForHop(decline.hop);
     comeBackKey = hopKeyOf(decline.hop);
     let served: THopServed | THopContinue | THopKindDecline;
@@ -4967,7 +4950,7 @@ const walkPlan = async (
     }
     // The walk reports exactly one error row per failed come-back (the dial's
     // own when it wrote one, else the decline note).
-    if (failureRows + quotaSkipRows === rowsBefore) {
+    if (failureRows === rowsBefore) {
       reportHopFailure(decline.hop, decline.note);
     }
     comeBackFailed.push(decline);
