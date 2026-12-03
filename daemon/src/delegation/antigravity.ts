@@ -137,6 +137,8 @@ const awaitAgyVerification = async (
     );
     publishPendingAuth(flow, PROVIDER, { url, code: "" });
   };
+  // Cancelled while the first check ran: nothing is shown.
+  if (wiring.slot.wasCancelled()) return "cancelled";
   show(first.url);
   const deadline = Date.now() + LOGIN_TIMEOUT_MS;
   while (Date.now() < deadline) {

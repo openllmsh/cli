@@ -398,10 +398,13 @@ export const sendAgyLanguageServerTurn = async (params: {
   }
   await res.body?.cancel().catch(() => undefined);
   try {
-    const stepsRes = await call(ls, "GetCascadeTrajectorySteps", {
-      cascadeId: sessionId,
-      stepOffset: params.stepOffset,
-    });
+    // The turn is over: a stalled read must not hold its ending.
+    const stepsRes = await call(
+      ls,
+      "GetCascadeTrajectorySteps",
+      { cascadeId: sessionId, stepOffset: params.stepOffset },
+      AbortSignal.timeout(LS_LOOKUP_TIMEOUT_MS),
+    );
     if (!stepsRes.ok) return { stopReason: "end_turn" };
     const body = (await stepsRes.json()) as {
       readonly steps?: ReadonlyArray<TStep>;

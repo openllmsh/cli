@@ -113,12 +113,13 @@ const valuesNote = (values: ReadonlyArray<unknown>): string =>
 const compact = (root: unknown): unknown => {
   let budget = MAX_NODES;
   const visit = (node: unknown, refPath: ReadonlyArray<string>): unknown => {
-    // Primitives (a `type`, a `description`) are never cut: only whole
-    // subschemas are, so an over-budget schema stays valid.
-    if (!Array.isArray(node) && !isObject(node)) return node;
+    // Primitives (a `type`, a `description`) and arrays (`anyOf`, `type`,
+    // `prefixItems`) are never cut: only whole subschemas are, so an
+    // over-budget schema stays valid.
+    if (Array.isArray(node)) return node.map((n) => visit(n, refPath));
+    if (!isObject(node)) return node;
     budget -= 1;
     if (budget < 0) return {};
-    if (Array.isArray(node)) return node.map((n) => visit(n, refPath));
     let src: TSchema = node;
     const ref = src.$ref;
     if (typeof ref === "string") {

@@ -607,6 +607,9 @@ type TParkedTurn = {
   readonly prompt: Promise<unknown>;
   /** agy's step log position when the prompt started (outcome checks). */
   readonly stepWatermark: number | undefined;
+  /** The ids the turn gave its calls: only results for exactly these adopt
+   *  it (another conversation's identical-looking results never do). */
+  readonly callIds: ReadonlyArray<string>;
   /** The held calls, in the order the turn emitted them. */
   readonly calls: ReadonlyArray<{
     readonly name: string;
@@ -1238,6 +1241,7 @@ export const runAntigravityNative = async (
       cv !== undefined &&
       cv.delta.onlyToolResults &&
       cv.delta.toolResults.length === parked.calls.length &&
+      cv.delta.toolResults.every((r, i) => r.callId === parked.callIds[i]) &&
       parked.agent.key === warmKey &&
       parked.agent.epoch === warmEpoch &&
       !homeGenerationStale(parked.agent) &&
@@ -1643,6 +1647,11 @@ export const runAntigravityNative = async (
       sessionId,
       prompt,
       stepWatermark: liveWatermark,
+      callIds: chunks.flatMap((chunk) =>
+        (chunk.choices[0]?.delta.tool_calls ?? []).flatMap((c) =>
+          typeof c.id === "string" ? [c.id] : [],
+        ),
+      ),
       calls: replies,
       timer: undefined,
     };

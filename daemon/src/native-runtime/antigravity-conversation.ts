@@ -44,6 +44,8 @@ export type TAntigravityConversationIdentity = {
 export type TAntigravityToolResult = {
   readonly text: string;
   readonly isError: boolean;
+  /** The `tool_call_id` it answers. */
+  readonly callId: string;
 };
 
 export type TAntigravityDelta = {
@@ -208,8 +210,8 @@ export const antigravityConversationPlan = (
         rank: rank(m.tool_call_id),
         result:
           failed !== null
-            ? { text: failed, isError: true }
-            : { text, isError: false },
+            ? { text: failed, isError: true, callId: m.tool_call_id }
+            : { text, isError: false, callId: m.tool_call_id },
       });
     } else if (text.length > 0) {
       otherTexts.push(text);
