@@ -62,7 +62,7 @@ import { AGY_MIN_VERSION, versionAtLeast } from "../agy-version";
 import { agyCliSignedIn } from "../delegation/antigravity-cli";
 import type { TStoreRead } from "../delegation/util";
 import { ensureKeychainReady } from "../delegation/util";
-import { logWarn, safeDiagnosticMessage } from "../logger";
+import { logInfo, logWarn, safeDiagnosticMessage } from "../logger";
 import { unwrapAntigravityCliSpawn } from "../sandbox/policy";
 import { agyTempRoot } from "../sandbox/working-set/base";
 import { DAEMON_VERSION } from "../version";
@@ -76,6 +76,12 @@ import type {
 } from "./antigravity-conversation";
 import { antigravityPinnedFromAvailable } from "./antigravity-effort";
 import { antigravitySpawnEnv } from "./antigravity-env";
+import {
+  AgyLanguageServerUnsent,
+  antigravityLsSendEnabled,
+  resolveAgyLanguageServer,
+  sendAgyLanguageServerTurn,
+} from "./antigravity-ls";
 import { confineAgyArgv } from "./antigravity-seatbelt";
 import {
   classifyTurnOutcome,
@@ -317,7 +323,8 @@ export const antigravityModelState = (
   };
 };
 
-/** Exact pin. Unknown id → reject BEFORE submission (never runs on a default). */
+/** Exact pin. Unknown id → reject BEFORE submission (never runs on a default).
+ *  Resolves with the model id the session runs. */
 const ensureAntigravityModel = async (
   client: AcpClient,
   sessionId: string,
@@ -329,14 +336,14 @@ const ensureAntigravityModel = async (
   /** The request's effort: with no catalog levels, a stem `agy` lists only
    *  as `<stem>-<effort>` ids is resolved to one of them. */
   effort: string | null = null,
-): Promise<void> => {
+): Promise<string> => {
   const state = antigravityModelState(sessionResult);
   const stem = providerModelId.trim();
   const requested = state.available.includes(stem)
     ? stem
     : (antigravityPinnedFromAvailable(stem, effort, state.available) ?? stem);
-  if (state.current === requested) return;
-  if (unreportedIsCurrent && state.current === null) return;
+  if (state.current === requested) return requested;
+  if (unreportedIsCurrent && state.current === null) return requested;
   if (state.available.length > 0 && !state.available.includes(requested)) {
     throw new AcpRpcError({
       method: "session/set_config_option",
@@ -357,6 +364,7 @@ const ensureAntigravityModel = async (
       RPC_TIMEOUT_MS,
     );
   }
+  return requested;
 };
 
 /** How a process reattaches a session it does not hold, from `initialize`'s
@@ -624,6 +632,9 @@ type TConversation = {
   };
   /** A turn waiting on the client's tool results (see {@link TParkedTurn}). */
   parked: TParkedTurn | null;
+  /** The agy model id the session was pinned to (language-server sends name
+   *  it); null until a turn pinned it. */
+  modelId: string | null;
   /** Process identity the session was opened on (argv + env + epoch). */
   readonly warmKey: string;
   readonly home: string;
@@ -655,6 +666,8 @@ type TWarmAgent = {
    * of the same path can park again under the new generation.
    */
   readonly homeGeneration: number;
+  /** When the process was spawned: its agy logs are no older. */
+  readonly startedAt: number;
   turns: number;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
   /** The conversation whose session this process holds (parked or leased). */
@@ -1031,6 +1044,9 @@ export type TAntigravityNativeParams = {
   /** How long a parked turn waits for the client's tool results (default
    *  {@link ANTIGRAVITY_PARK_MS}). */
   readonly parkMs?: number;
+  /** Send turns through agy's language server (default: the
+   *  `OPENLLM_AGY_LS_SEND` kill switch, on unless `0`). */
+  readonly lsSend?: boolean;
   /** Continue this conversation's ACP session (see {@link TAntigravityConversation}). */
   readonly conversation?: TAntigravityConversation;
   /** Sign-in gate (default {@link agyCliSignedIn}: metadata only). */
@@ -1265,6 +1281,9 @@ export const runAntigravityNative = async (
    *  TypeScript's flow narrowing does not see. */
   const currentAgent = (): TWarmAgent | null => agent;
   let sessionId: string | null = null;
+  /** The model id this request pinned (a reattached idle session keeps its
+   *  conversation's). */
+  let pinnedModel: string | null = null;
   let ended = false;
   let cleaned = false;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1708,6 +1727,7 @@ export const runAntigravityNative = async (
       // The generation the request was checked under: a slot removed in
       // between already makes this process stale.
       homeGeneration: startGeneration,
+      startedAt: Date.now(),
       turns: 0,
       idleTimer: undefined,
       conv: null,
@@ -1800,7 +1820,7 @@ export const runAntigravityNative = async (
         { sessionId: existing.sessionId, cwd, mcpServers: mcpServers() },
         RPC_TIMEOUT_MS,
       );
-      await ensureAntigravityModel(
+      pinnedModel = await ensureAntigravityModel(
         owned.client,
         existing.sessionId,
         params.providerModelId,
@@ -1884,6 +1904,7 @@ export const runAntigravityNative = async (
           busy: true,
           settled: null,
           parked: null,
+          modelId: null,
           lastUsed: Date.now(),
         };
         trackConversation(conv);
@@ -1906,6 +1927,7 @@ export const runAntigravityNative = async (
         busy: true,
         settled: null,
         parked: null,
+        modelId: null,
         lastUsed: Date.now(),
       };
       trackConversation(conv);
@@ -1939,7 +1961,7 @@ export const runAntigravityNative = async (
         });
       }
       sessionId = sid;
-      await ensureAntigravityModel(
+      pinnedModel = await ensureAntigravityModel(
         owned.client,
         sid,
         params.providerModelId,
@@ -1971,7 +1993,10 @@ export const runAntigravityNative = async (
       }),
     );
   }
-  if (conv !== null) conv.sessionId = sessionId;
+  if (conv !== null) {
+    conv.sessionId = sessionId;
+    if (pinnedModel !== null) conv.modelId = pinnedModel;
+  }
   const promptImages =
     attached && cv !== undefined ? cv.delta.images : (params.images ?? []);
   if (attached && cv !== undefined) promptText = cv.delta.promptText;
@@ -1979,6 +2004,30 @@ export const runAntigravityNative = async (
     providerModelId: params.providerModelId,
     promptText,
   });
+  // Text turns go through agy's language server, which lifts the caps on
+  // tool results (`antigravity-ls.ts`); anything it can't take, or a send
+  // that never reached a turn, is a `session/prompt` as before.
+  const lsModel = pinnedModel ?? conv?.modelId ?? null;
+  const viaLs =
+    adoptPark === null &&
+    promptImages.length === 0 &&
+    lsModel !== null &&
+    (params.lsSend ?? antigravityLsSendEnabled())
+      ? await resolveAgyLanguageServer({
+          home,
+          sessionId,
+          sinceMs: owned.startedAt - 5_000,
+          modelId: lsModel,
+        })
+      : null;
+  if (params.signal.aborted || cleaned) {
+    return failSetup(new DOMException("client aborted", "AbortError"));
+  }
+  if (adoptPark === null) {
+    logInfo("antigravity-acp", safeDiagnosticMessage`Antigravity turn sent.`, {
+      send_path: viaLs !== null ? "ls" : "acp",
+    });
+  }
   handler.current = onToolCall;
   promptSent = true;
   // Only steps this prompt adds are judged (agy's own per-session log).
@@ -1987,17 +2036,44 @@ export const runAntigravityNative = async (
     adoptPark !== null
       ? adoptPark.stepWatermark
       : readStepWatermark(home, turnSessionId);
+  const turnTimeoutMs =
+    params.turnTimeoutMs ??
+    (cv !== undefined && (params.tools?.length ?? 0) > 0
+      ? ANTIGRAVITY_PARKED_PROMPT_TIMEOUT_MS
+      : ANTIGRAVITY_TURN_TIMEOUT_MS);
+  const sendPrompt = (): Promise<unknown> =>
+    owned.client.request(
+      "session/prompt",
+      { sessionId, prompt: acpPromptBlocks(promptText, promptImages) },
+      turnTimeoutMs,
+    );
   const prompt =
     adoptPark !== null
       ? adoptPark.prompt
-      : owned.client.request(
-          "session/prompt",
-          { sessionId, prompt: acpPromptBlocks(promptText, promptImages) },
-          params.turnTimeoutMs ??
-            (cv !== undefined && (params.tools?.length ?? 0) > 0
-              ? ANTIGRAVITY_PARKED_PROMPT_TIMEOUT_MS
-              : ANTIGRAVITY_TURN_TIMEOUT_MS),
-        );
+      : viaLs === null
+        ? sendPrompt()
+        : sendAgyLanguageServerTurn({
+            ls: viaLs.ls,
+            sessionId,
+            model: viaLs.model,
+            text: promptText,
+            timeoutMs: turnTimeoutMs,
+          }).catch((error: unknown) => {
+            // Nothing ran (and nothing streamed): the same turn as a prompt.
+            if (
+              error instanceof AgyLanguageServerUnsent &&
+              !turn.sawOutput() &&
+              !ended
+            ) {
+              logWarn(
+                "antigravity-acp",
+                safeDiagnosticMessage`Antigravity language-server send failed; sent as a prompt.`,
+                { send_path: "acp" },
+              );
+              return sendPrompt();
+            }
+            throw error;
+          });
   livePrompt = prompt;
   liveWatermark = stepWatermark;
   promptOutcome = prompt.then(
