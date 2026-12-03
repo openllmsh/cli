@@ -136,7 +136,19 @@ export const agyLanguageServerPort = (
   home: string,
   sessionId: string,
   sinceMs: number,
-): number | null => {
+): number | null =>
+  agyLanguageServerWorker(home, sessionId, sinceMs)?.port ?? null;
+
+/**
+ * The worker serving `sessionId`: its language server's HTTP port and, when
+ * agy logged pinning the session's model, that model's enum (a stem such as
+ * `gemini-4-hydrogen` runs agy's default level, which only agy's log names).
+ */
+export const agyLanguageServerWorker = (
+  home: string,
+  sessionId: string,
+  sinceMs: number,
+): { readonly port: number; readonly modelEnum: string | null } | null => {
   const dir = agyLogDir(home);
   let names: string[];
   try {
@@ -173,10 +185,17 @@ export const agyLanguageServerPort = (
       (w) => w.startsWith("acp-worker-") && w.endsWith(`-${pid}.log`),
     );
     if (log === undefined) return null;
-    const port = readHead(join(dir, log), sinceMs).match(
+    const workerText = readHead(join(dir, log), sinceMs, 16 * 1024 * 1024);
+    const port = workerText.match(
       /listening on random port at (\d+) for HTTP$/m,
     )?.[1];
-    return port === undefined ? null : Number(port);
+    if (port === undefined) return null;
+    const switched = new RegExp(
+      `Switching model in session ${escapeRegExp(sessionId)} to: .*\\(enum: ([A-Z0-9_]+)\\)`,
+      "g",
+    );
+    const modelEnum = [...workerText.matchAll(switched)].at(-1)?.[1] ?? null;
+    return { port: Number(port), modelEnum };
   }
   return null;
 };
@@ -227,13 +246,16 @@ export const resolveAgyLanguageServer = async (params: {
     params.fetch ?? ((input, init) => fetch(input, init));
   const tries = params.retries ?? 5;
   for (let i = 0; i < tries; i++) {
-    const port = agyLanguageServerPort(
+    const worker = agyLanguageServerWorker(
       params.home,
       params.sessionId,
       params.sinceMs,
     );
-    if (port !== null) {
-      const ls = { port, fetch: fetchImpl };
+    if (worker !== null) {
+      const ls = { port: worker.port, fetch: fetchImpl };
+      // The model agy itself logged for the session wins: it is exactly
+      // what the session runs, stem or not.
+      if (worker.modelEnum !== null) return { ls, model: worker.modelEnum };
       try {
         const model = await agyLanguageServerModel(ls, params.modelId);
         return model === null ? null : { ls, model };
