@@ -103,6 +103,7 @@ import {
   isLocalDeviceControlPath,
 } from "./local-device-control";
 import { flushLogs, logError, logInfo, safeDiagnosticMessage } from "./logger";
+import { memorySnapshot } from "./memory-snapshot";
 import { startPlanCacheSweeper } from "./plan-cache";
 import type { TLocalRealtimeSocketData } from "./realtime-handler";
 import {
@@ -803,6 +804,19 @@ export const main = async (): Promise<void> => {
   );
   logInfo("boot", `openllmd v${DAEMON_VERSION} listening on :${port}`);
   markLivenessServing();
+  // Memory and swap once per boot, so a healthy box shows them too (stalls
+  // and updates carry them as well). On a 1 GB Routebox this is how zram
+  // being on (swap_total_mib) or missing is visible without a shell. Own
+  // scope: an info record under "boot" is the stdout readiness line.
+  const bootMemory = memorySnapshot();
+  if (Object.keys(bootMemory).length > 0) {
+    logInfo(
+      "memory",
+      safeDiagnosticMessage`Daemon memory at boot.`,
+      undefined,
+      { timings: bootMemory },
+    );
+  }
 
   {
     const doctor = await loadDoctor();
