@@ -23,15 +23,7 @@
  * persisted attempt marker bounds loops on a mis-published release.
  */
 
-import { createHash } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  renameSync,
-  rmSync,
-  watch,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, renameSync, rmSync, watch } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   isNoBinaryForTargetError,
@@ -52,10 +44,11 @@ import type { TSafeDiagnosticMessage } from "./doctor-report/message";
 import { daemonEnv, stateDir } from "./env";
 import { hardenMacBinary } from "./harden-binary";
 import { logError, logInfo, logWarn, safeDiagnosticMessage } from "./logger";
+import { memorySnapshot } from "./memory-snapshot";
 import type { TWaitUntilIdleOpts } from "./self-update";
 import {
   currentTarget,
-  fetchBinary,
+  downloadBinaryToFile,
   fetchDigest,
   waitUntilIdle,
   withSelfUpdateApply,
@@ -300,12 +293,23 @@ const swapBinary = async (
     // 404 must soft-skip before we start the ~120 MB download, and must not
     // race a parallel binary 404 into recordUpdateFailure.
     const expected = await fetchDigest(`${base}.sha256`);
-    const bytes = await fetchBinary(base, (received, total) =>
-      deps.lease.progress("download", { received, total }),
-    );
+    // Streamed to the temp file and hashed as it arrives: the whole binary is
+    // never held in memory (twice, with a synchronous gunzip and hash) — on a
+    // 1 GB Routebox with no swap that spike froze the machine (#1145).
+    let actual: string;
+    try {
+      actual = await downloadBinaryToFile(base, tmp, (received, total) =>
+        deps.lease.progress("download", { received, total }),
+      );
+    } catch (err) {
+      // A local filesystem fault while streaming (disk full, read-only) is a
+      // write failure, not a network one: it recurs until the user acts.
+      if (PERMANENT_FS_CODES.has(errorCode(err) ?? "")) stage = "write";
+      throw err;
+    }
     deps.lease.progress("verify");
-    const actual = createHash("sha256").update(bytes).digest("hex");
     if (actual !== expected) {
+      rmSync(tmp, { force: true });
       logError(
         "update",
         safeDiagnosticMessage`Checksum mismatch; refusing update.`,
@@ -322,7 +326,6 @@ const swapBinary = async (
       return false;
     }
     stage = "write";
-    writeFileSync(tmp, bytes, { mode: 0o755 });
     chmodSync(tmp, 0o755); // force mode regardless of umask
     // The file being replaced IS the daemon (the service execs it). Only ever
     // install a binary that carries a daemon half: a cloud still pinning a
@@ -344,7 +347,12 @@ const swapBinary = async (
     // A swap that never converges (mis-publish) must back off too.
     recordAttempt("cli", version);
     clearUpdateFailure("cli");
-    logInfo("update", `updated openllm ${from} → ${version}`);
+    logInfo(
+      "update",
+      safeDiagnosticMessage`Installed the pinned release binary.`,
+      { from, version },
+      { timings: memorySnapshot() },
+    );
     return true;
   } catch (err) {
     // Deploy skew: bootstrap still listed this target, but the sha256 route's
@@ -588,11 +596,19 @@ export const createBinaryUpdater = (): TBinaryUpdater => {
         return;
       }
       await withSelfUpdateApply(opts.applyHeld === true, async () => {
-        logInfo("update", "daemon code changed on disk; restarting when idle");
+        logInfo(
+          "update",
+          safeDiagnosticMessage`Daemon code changed on disk; restarting when idle.`,
+          undefined,
+          { timings: memorySnapshot() },
+        );
         // Still busy past the drain window → defer, never cut work off. The
         // signature stays unsettled, so the next tick retries the restart.
         if (!(await idle(deps.idleWait))) {
-          logInfo("update", "daemon busy; restart deferred to the next check");
+          logInfo(
+            "update",
+            safeDiagnosticMessage`Daemon busy; update restart deferred to the next check.`,
+          );
           return;
         }
         const held = takeLease();
@@ -622,20 +638,31 @@ export const createBinaryUpdater = (): TBinaryUpdater => {
           // The announce already unregistered this socket on the relay, so
           // reconnect and clear planned-restart state before returning.
           if (restartResult === "keep") {
+            logWarn(
+              "update",
+              safeDiagnosticMessage`Update restart aborted; keeping the current daemon.`,
+            );
             await (
               deps.recoverAfterAbortedRestart ??
               defaultRecoverAfterAbortedRestart
             )();
             return;
           }
+          logInfo(
+            "update",
+            safeDiagnosticMessage`Exiting so the supervisor starts the updated daemon.`,
+          );
           deps.exit();
         } catch (error) {
           // Kickstart import / launchd failure after announce: still exit so a
           // supervisor (KeepAlive / RestartSec) can relaunch. Detached spawn
           // failures must return `"keep"` above instead of throwing.
-          logInfo(
+          logWarn(
             "update",
-            `restart after swap failed (${error instanceof Error ? error.message : String(error)}); exiting for supervisor relaunch`,
+            safeDiagnosticMessage`Update restart failed; exiting for the supervisor to relaunch.`,
+            {
+              error: error instanceof Error ? error.message : String(error),
+            },
           );
           deps.exit();
           throw error;

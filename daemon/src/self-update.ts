@@ -5,14 +5,13 @@
  * lease a restart holds so it never races a login flow.
  */
 
-import { gunzipSync } from "node:zlib";
 import type { TCliTarget } from "../../release-types";
 import {
   CLI_TARGETS,
   isNoBinaryForTargetMessage,
   NoBinaryForTargetError,
 } from "../../release-types";
-import { downloadWithStallTimeout } from "../../src/binary-download";
+import { downloadToFileWithStallTimeout } from "../../src/binary-download";
 import { endDaemonApply, tryBeginDaemonApply } from "./delegation/login-flow";
 
 export { BINARY_STALL_TIMEOUT_MS } from "../../src/binary-download";
@@ -153,21 +152,20 @@ export const currentTarget = (): TCliTarget | null => {
     : null;
 };
 
-/** Fetch a published binary, decompressing the gzipped release asset. */
-export const fetchBinary = async (
+/**
+ * Download a published binary straight to `path` (gunzipping the release
+ * asset on the way) and return the sha-256 of the bytes written — the
+ * decompressed binary, so the gate is gzip-determinism-independent.
+ */
+export const downloadBinaryToFile = (
   url: string,
+  path: string,
   onProgress?: (received: number, total: number | null) => void,
-): Promise<Buffer> => {
-  const buf = await downloadWithStallTimeout(url, onProgress);
-  // The published asset is gzipped (`openllm-<target>.gz`); decompress when the
-  // gzip magic bytes (0x1f 0x8b) are present, tolerating a raw binary too. The
-  // sha256 is checked against the DECOMPRESSED bytes (what runs), so the gate is
-  // gzip-determinism-independent.
-  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
-    return Buffer.from(gunzipSync(buf));
-  }
-  return buf;
-};
+): Promise<string> =>
+  downloadToFileWithStallTimeout(url, path, {
+    ...(onProgress !== undefined ? { onProgress } : {}),
+    mode: 0o755,
+  });
 
 // The `.sha256` endpoint returns `"<hex>  openllm-<target>\n"` — take the hex.
 // Soft-skip only on the API's explicit "no binary for" 404 body (deploy skew:

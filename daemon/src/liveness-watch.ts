@@ -29,11 +29,14 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { safeDiagnosticMessage } from "./doctor-report/message";
 import { serviceEnvFilePath, servicePort, stateDir } from "./env";
+import { logInfo, logWarn } from "./logger";
 import { isRoutebox } from "./routebox";
 
 export const LIVENESS_UNIT = "openllmd-watch.service";
@@ -86,6 +89,43 @@ const writeBeat = (): void => {
 };
 
 /**
+ * A Routebox can't be logged into, so the only record of how the last
+ * process ended is the beat file it left behind. Report it once at boot,
+ * before this process overwrites it. `elapsed_ms` is how long before this
+ * boot that process made its last progress: seconds means it was still alive
+ * when it stopped, much longer means it was stalled or the machine was hung.
+ */
+export const reportPreviousBeat = (now: number): void => {
+  const prev = readBeat();
+  if (prev === null || prev.pid === process.pid) return;
+  let lastBeatAt: number;
+  try {
+    lastBeatAt = statSync(beatPath()).mtimeMs;
+  } catch {
+    return;
+  }
+  const timings = {
+    elapsed_ms: Math.max(0, Math.round(now - lastBeatAt)),
+    repeat_count: prev.seq,
+  };
+  if (prev.phase === "serving") {
+    logInfo(
+      "liveness",
+      safeDiagnosticMessage`previous daemon last progressed while serving`,
+      undefined,
+      { timings },
+    );
+  } else {
+    logInfo(
+      "liveness",
+      safeDiagnosticMessage`previous daemon last progressed while starting`,
+      undefined,
+      { timings },
+    );
+  }
+};
+
+/**
  * Called first thing in daemon `main`. Beats from the event loop, so a
  * wedged loop stops counting. Linux only (the watcher's platform).
  */
@@ -100,6 +140,7 @@ export const startLivenessBeat = (): void => {
   } catch {
     // best-effort
   }
+  reportPreviousBeat(Date.now());
   writeBeat();
   setInterval(writeBeat, BEAT_INTERVAL_MS).unref();
 };
@@ -336,14 +377,29 @@ export const runLivenessProbe = async (): Promise<TLivenessStep> => {
   } catch {
     // best-effort
   }
+  // Logged through the daemon's own log, which the doctor upload ships once
+  // the (new) daemon is up: stderr alone is unreadable on a Routebox.
+  const timings = { repeat_count: state.restarts.length };
   if (step.kind === "restart") {
     process.stderr.write(
       `[openllm] daemon made no progress (${beat?.phase ?? "no beat"}); restarting openllmd.service\n`,
+    );
+    logWarn(
+      "liveness",
+      safeDiagnosticMessage`liveness watcher restarted a stalled daemon`,
+      undefined,
+      { timings },
     );
     tryRun("systemctl", ["--user", "restart", "openllmd.service"]);
   } else if (step.kind === "capped") {
     process.stderr.write(
       `[openllm] daemon still stuck after ${RESTART_LIMIT} restarts this hour; standing down\n`,
+    );
+    logWarn(
+      "liveness",
+      safeDiagnosticMessage`liveness watcher hit its restart cap`,
+      undefined,
+      { timings },
     );
   }
   return step;

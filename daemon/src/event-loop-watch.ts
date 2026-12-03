@@ -8,6 +8,7 @@
  */
 import { timeoutCallbackLatenessMs } from "./deadline-budget";
 import { logWarn, safeDiagnosticMessage } from "./logger";
+import { memorySnapshot } from "./memory-snapshot";
 
 /** How often the watch ticks. */
 export const EVENT_LOOP_WATCH_INTERVAL_MS = 500;
@@ -31,6 +32,7 @@ const reportStall = (lateMs: number, stallsInWindow: number): void => {
       timings: {
         timeout_callback_lateness_ms: Math.round(lateMs),
         repeat_count: stallsInWindow,
+        ...memorySnapshot(),
       },
     },
   );
