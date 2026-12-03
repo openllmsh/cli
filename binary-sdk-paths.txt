@@ -209,6 +209,7 @@ packages/sdk/wire/lib/token-ruler/vocab/claude-ranks.ts
 packages/sdk/wire/lib/token-ruler/vocab/claude.ts
 packages/sdk/wire/lib/token-ruler/vocab/o200k-ranks.ts
 packages/sdk/wire/lib/token-ruler/vocab/o200k.ts
+packages/sdk/wire/lib/tool-error-marker.ts
 packages/sdk/wire/lib/tool-kinds/anthropic.ts
 packages/sdk/wire/lib/tool-kinds/chat.ts
 packages/sdk/wire/lib/tool-kinds/collector.ts

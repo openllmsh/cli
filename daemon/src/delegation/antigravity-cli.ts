@@ -27,12 +27,14 @@ import { antigravitySpawnEnv } from "../native-runtime/antigravity-env";
 import { sandboxSpawnArgs } from "../sandbox/exec";
 import { unwrapAntigravityCliSpawn } from "../sandbox/policy";
 import { daemonTempDir } from "../sandbox/working-set";
+import { parseAgyVerifyUrl } from "./antigravity-cli-login";
 import type { TAntigravityQuota } from "./antigravity-usage";
 import {
   ANTIGRAVITY_PLANS_URL,
   antigravityQuotaSnapshot,
   summaryQuota,
 } from "./antigravity-usage";
+import { noteAgyVerification } from "./antigravity-verification";
 import type { TStoreRead } from "./util";
 import {
   ensureKeychainReady,
@@ -154,7 +156,12 @@ const AGY_COMMAND_TIMEOUT_MS = 30_000;
 
 type TRunOutcome =
   | { readonly kind: "ok"; readonly stdout: string }
-  | { readonly kind: "unavailable"; readonly reason: string };
+  | {
+      readonly kind: "unavailable";
+      readonly reason: string;
+      /** What agy printed before failing (its error may say why). */
+      readonly stdout?: string;
+    };
 
 const runAgy = async (
   deps: TAgyCliDeps,
@@ -188,7 +195,11 @@ const runAgy = async (
     });
     return result.code === 0
       ? { kind: "ok", stdout: result.stdout }
-      : { kind: "unavailable", reason: `agy exited ${result.code ?? "?"}` };
+      : {
+          kind: "unavailable",
+          reason: `agy exited ${result.code ?? "?"}`,
+          stdout: result.stdout,
+        };
   } catch {
     // A runner that throws (spawn failure, timeout) is "unavailable" like
     // every other failure here — never a rejected usage / models read.
@@ -265,11 +276,64 @@ export const agyUsageQuota = (stdout: string): TAntigravityQuota | null => {
   return summaryQuota({ groups: mapped });
 };
 
+/**
+ * Google's verification link when agy's output is its eligibility error
+ * (print mode: `{"status":"ERROR","error":"Eligibility check failed: …
+ * <link>"}`; `agy models`: the same text). Null otherwise.
+ */
+export const agyVerifyUrlOf = (stdout: string): string | null => {
+  let text = stdout;
+  try {
+    const parsed = JSON.parse(stdout) as { readonly error?: unknown } | null;
+    if (typeof parsed?.error === "string") text = parsed.error;
+  } catch {
+    // Not JSON: read the text as printed.
+  }
+  return parseAgyVerifyUrl(text)?.url ?? null;
+};
+
+export type TAgyEligibility =
+  | { readonly kind: "eligible"; readonly stdout: string }
+  | { readonly kind: "verify"; readonly url: string }
+  | { readonly kind: "unknown" };
+
+/**
+ * One `agy -p "/usage"` run, read for the account's standing: it reaches
+ * the same quota backend Google gates on verification. Every outcome is
+ * noted for status (`antigravity-verification.ts`), except one that says
+ * nothing either way.
+ */
+export const readAgyEligibility = async (
+  deps: TAgyCliDeps,
+): Promise<TAgyEligibility> => {
+  const out = await runAgy(deps, ["-p", "/usage", "--output-format", "json"]);
+  if (out.kind === "ok") {
+    noteAgyVerification(false);
+    return { kind: "eligible", stdout: out.stdout };
+  }
+  const url = agyVerifyUrlOf(out.stdout ?? "");
+  if (url === null) return { kind: "unknown" };
+  noteAgyVerification(true);
+  return { kind: "verify", url };
+};
+
+/** The usage snapshot while Google holds the account for verification. */
+export const AGY_VERIFY_USAGE_REASON =
+  "Google needs you to verify this account before Antigravity works. Use Verify account to continue.";
+
 export const readAgyUsage = async (
   deps: TAgyCliDeps,
 ): Promise<TProviderUsageSnapshot> => {
-  const out = await runAgy(deps, ["-p", "/usage", "--output-format", "json"]);
-  const quota = out.kind === "ok" ? agyUsageQuota(out.stdout) : null;
+  const standing = await readAgyEligibility(deps);
+  if (standing.kind === "verify") {
+    return {
+      kind: "unavailable",
+      reason: AGY_VERIFY_USAGE_REASON,
+      link: ANTIGRAVITY_PLANS_URL,
+    };
+  }
+  const quota =
+    standing.kind === "eligible" ? agyUsageQuota(standing.stdout) : null;
   if (quota === null) {
     return {
       kind: "unavailable",
@@ -304,7 +368,10 @@ export const readAgyModels = async (
   deps: TAgyCliDeps,
 ): Promise<ReadonlyArray<TAgyModelRow> | null> => {
   const out = await runAgy(deps, ["models"]);
-  if (out.kind !== "ok") return null;
+  if (out.kind !== "ok") {
+    if (agyVerifyUrlOf(out.stdout ?? "") !== null) noteAgyVerification(true);
+    return null;
+  }
   const rows = agyModelRows(out.stdout);
   return rows.length > 0 ? rows : null;
 };

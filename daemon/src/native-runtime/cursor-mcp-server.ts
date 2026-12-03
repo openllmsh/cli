@@ -72,6 +72,12 @@ export const startCursorMcpServer = (params: {
    * the first.
    */
   readonly holdToolCalls?: boolean;
+  /**
+   * Opt-in per-tool `tools/list` entry overrides (Antigravity: a Gemini-safe
+   * `inputSchema` and `_meta` so agy loads the tool up front). Unset, each
+   * tool is advertised verbatim (Cursor).
+   */
+  readonly advertise?: (tool: TCursorTool) => Record<string, unknown>;
 }): TCursorMcpServer => {
   const token = randomUUID();
   const held = new Set<() => void>();
@@ -126,6 +132,7 @@ export const startCursorMcpServer = (params: {
                 ? { description: tool.description }
                 : {}),
               inputSchema: tool.parameters,
+              ...(params.advertise?.(tool) ?? {}),
             })),
           });
         case "tools/call": {

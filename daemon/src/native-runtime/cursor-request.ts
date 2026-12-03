@@ -23,6 +23,7 @@
  */
 
 import type { TChatCompletionRequest } from "@openllmsh/sdk/protocol";
+import { unmarkToolError } from "@openllmsh/sdk/wire/lib/tool-error-marker";
 
 /** One ACP image prompt block (base64 payload, no `data:` prefix). */
 export type TCursorImage = {
@@ -110,6 +111,12 @@ export type TCursorRequestOptions = {
    * the history (live A/B: 8/8 vs 6/8 correct, ~3s vs ~30s median).
    */
   readonly frameHistory?: boolean;
+  /**
+   * When a tool result is an error (the {@link unmarkToolError} marker),
+   * append that tool's expected input schema, shaped by this function, so
+   * the model corrects its next call instead of repeating it (#1152).
+   */
+  readonly toolErrorSchema?: (parameters: unknown) => unknown;
 };
 
 export const cursorRequestOf = (
@@ -127,6 +134,18 @@ export const cursorRequestOf = (
   // Trailing run of unanswered user turns — together they are the current
   // request; only a reply closes a request into completed history.
   let pendingUserTexts: string[] = [];
+  /** Tool call id → tool name, from the assistant turns seen so far. */
+  const callNames = new Map<string, string>();
+  const expectedSchemaNote = (text: string, callId: string): string => {
+    const shape = options.toolErrorSchema;
+    if (shape === undefined || unmarkToolError(text) === null) return "";
+    const name = callNames.get(callId);
+    const tool = canonical.tools?.find((t) => t.function.name === name);
+    if (tool === undefined) return "";
+    return `\nExpected inputSchema for ${tool.function.name}: ${JSON.stringify(
+      shape(tool.function.parameters ?? { type: "object", properties: {} }),
+    )}`;
+  };
   for (const message of canonical.messages) {
     if (message.role === "system") {
       const text = textAndImagesOf(message.content, images);
@@ -136,7 +155,12 @@ export const cursorRequestOf = (
     if (message.role === "tool") {
       const text = textAndImagesOf(message.content, images);
       nonSystemTurns += 1;
-      lines.push(`Tool result (${message.tool_call_id}): ${text}`);
+      lines.push(
+        `Tool result (${message.tool_call_id}): ${text}${expectedSchemaNote(
+          text,
+          message.tool_call_id,
+        )}`,
+      );
       pendingUserTexts = [];
       continue;
     }
@@ -149,6 +173,9 @@ export const cursorRequestOf = (
       continue;
     }
     if (message.role === "assistant") {
+      for (const call of message.tool_calls ?? []) {
+        callNames.set(call.id, call.function.name);
+      }
       const text = textAndImagesOf(message.content, images);
       const calls = (message.tool_calls ?? [])
         .map(

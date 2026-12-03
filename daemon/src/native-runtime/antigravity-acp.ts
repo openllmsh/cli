@@ -66,6 +66,7 @@ import { logWarn, safeDiagnosticMessage } from "../logger";
 import { unwrapAntigravityCliSpawn } from "../sandbox/policy";
 import { agyTempRoot } from "../sandbox/working-set/base";
 import { DAEMON_VERSION } from "../version";
+import { advertisedToolSchema } from "./advertised-tool-schema";
 import { ensureAntigravityCliSettings } from "./antigravity-cli-settings";
 import type { TAntigravityFailure } from "./antigravity-common";
 import { classifyAgyMessage, prepareAgySpawn } from "./antigravity-common";
@@ -448,6 +449,23 @@ const ACP_TOOL_KINDS: ReadonlySet<string> = new Set([
  */
 export const ANTIGRAVITY_ACP_NO_BUILTIN_TOOLS =
   "You cannot run commands, read or write files, or browse the web here: any such attempt fails and ends your answer. Attached images are already in your context: look at them directly. Only the tools provided for this conversation, if any, may be called.";
+
+/** How long a caller-tool handoff waits after the first `tools/call` for the
+ *  agent's parallel siblings, which it sends concurrently. */
+export const ANTIGRAVITY_TOOL_CALL_BATCH_MS = 100;
+
+/**
+ * agy's `tools/list` entry for a caller tool: a Gemini-safe schema, and
+ * `antigravity/alwaysLoad` — since agy 1.3.3 an MCP tool without it is
+ * "discovered on demand", and discovery is a built-in step this bridge must
+ * refuse, so the model would otherwise never see the schema (#1152).
+ */
+export const advertiseAntigravityTool = (
+  tool: TCursorTool,
+): Record<string, unknown> => ({
+  inputSchema: advertisedToolSchema(tool.parameters),
+  _meta: { "antigravity/alwaysLoad": true },
+});
 
 /** MCP server name we register for client tools (session/new). */
 const CLIENT_TOOLS_MCP_SERVER = "openllm-client-tools";
@@ -903,6 +921,9 @@ export type TAntigravityNativeParams = {
   /** How long a caller-tool handoff waits for the cancelled prompt to settle
    *  before the session is given up (default 10s). */
   readonly cancelSettleMs?: number;
+  /** How long the first caller-tool call waits for parallel siblings
+   *  (default {@link ANTIGRAVITY_TOOL_CALL_BATCH_MS}). */
+  readonly toolCallBatchMs?: number;
   /** Continue this conversation's ACP session (see {@link TAntigravityConversation}). */
   readonly conversation?: TAntigravityConversation;
   /** Sign-in gate (default {@link agyCliSignedIn}: metadata only). */
@@ -1186,6 +1207,8 @@ export const runAntigravityNative = async (
     if (cleaned) return;
     cleaned = true;
     clearTimeout(idleTimer);
+    clearTimeout(batchTimer);
+    batchTimer = undefined;
     rearmIdleWatchdog = null;
     params.signal.removeEventListener("abort", abort);
     handler.current = null;
@@ -1308,6 +1331,12 @@ export const runAntigravityNative = async (
       }
       return;
     }
+    // A caller-tool handoff is being gathered: nothing else the agent does
+    // now reaches the client (its turn ends with those calls).
+    if (batchTimer !== undefined) {
+      ourMcpCalls.admits(notif.update);
+      return;
+    }
     if (isNativeToolUpdate(notif.update) && !ourMcpCalls.admits(notif.update)) {
       // The agent tried one of ITS tools — never let it run. The tool's ACP
       // kind (execute / read / fetch …) is a closed vocabulary; its title or
@@ -1329,17 +1358,31 @@ export const runAntigravityNative = async (
     }
   };
 
-  /** The caller's tool call ends the turn with OpenAI `tool_calls`. */
-  const onToolCall = (name: string, args: unknown): void => {
+  /** Caller tool calls gathered for this turn's handoff. agy issues parallel
+   *  calls as concurrent `tools/call`s: every one inside the window becomes
+   *  its own `tool_calls` entry rather than only the first (#1152). */
+  const batchedCalls: Array<{ readonly name: string; readonly args: unknown }> =
+    [];
+  let batchTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** The gathered calls end the turn with OpenAI `tool_calls`. */
+  const flushToolCalls = (): void => {
+    batchTimer = undefined;
     if (ended) return;
-    replyCalls.push({
-      name,
-      arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
-    });
+    const calls = batchedCalls.splice(0);
+    for (const call of calls) {
+      replyCalls.push({
+        name: call.name,
+        arguments:
+          typeof call.args === "string"
+            ? call.args
+            : JSON.stringify(call.args ?? {}),
+      });
+    }
     feedContextUsage();
     // A conversation keeps its session (the cancelled prompt is settled
     // first); a plain request is cut off mid-flight and never parks.
-    const chunks = turn.emitToolCall(name, args);
+    const chunks = turn.emitToolCalls(calls);
     if (conv === null) {
       endWith(chunks, "cancel");
       return;
@@ -1350,6 +1393,16 @@ export const runAntigravityNative = async (
     ended = true;
     handoff = chunks;
     cleanup("keep");
+  };
+
+  const onToolCall = (name: string, args: unknown): void => {
+    if (ended) return;
+    batchedCalls.push({ name, args });
+    if (batchTimer !== undefined) return;
+    batchTimer = setTimeout(
+      flushToolCalls,
+      params.toolCallBatchMs ?? ANTIGRAVITY_TOOL_CALL_BATCH_MS,
+    );
   };
 
   /** Take ownership of a process for this turn. If the turn already ended
@@ -1574,6 +1627,7 @@ export const runAntigravityNative = async (
         onToolCall: (name, args) => handler.current?.(name, args),
         // A persistent session must never record a fake tool success.
         holdToolCalls: cv !== undefined,
+        advertise: advertiseAntigravityTool,
       });
       if (cv !== undefined) {
         conv = {

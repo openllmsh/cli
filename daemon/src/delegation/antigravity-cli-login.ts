@@ -39,6 +39,10 @@ const SIGNED_IN_RE =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\s+\([^)]+\)/;
 const AUTH_URL_RE =
   /https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?[^\s"'<>]+/;
+/** agy's eligibility check holding the account for verification. */
+const VERIFY_RE =
+  /Eligibility check failed|Verify your account to continue|verify your account in your browser/i;
+const VERIFY_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/g;
 
 /** Strip ANSI CSI/OSC/other escape sequences and control noise. */
 const ESC = "\u001b";
@@ -121,6 +125,33 @@ export const validateAgyAuthCode = (
     };
   }
   return { ok: true, code };
+};
+
+/**
+ * Google's account-verification link from agy's eligibility error ("Verify
+ * your account to continue" + an accounts.google.com link), validated: HTTPS
+ * on accounts.google.com only, never the sign-in (OAuth) link. Null unless
+ * the text is that eligibility error.
+ */
+export const parseAgyVerifyUrl = (text: string): TAgyAuthUrl | null => {
+  if (!VERIFY_RE.test(text)) return null;
+  for (const match of text.matchAll(VERIFY_URL_RE)) {
+    let url: URL;
+    try {
+      url = new URL(match[0]);
+    } catch {
+      continue;
+    }
+    if (
+      url.protocol === "https:" &&
+      url.hostname === "accounts.google.com" &&
+      url.port === "" &&
+      !url.pathname.startsWith("/o/oauth2/")
+    ) {
+      return { url: url.toString() };
+    }
+  }
+  return null;
 };
 
 export type TAgyLoginPty = {

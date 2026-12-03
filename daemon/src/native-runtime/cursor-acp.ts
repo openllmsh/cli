@@ -262,6 +262,11 @@ export type TAcpTurnState = {
     name: string,
     args: unknown,
   ) => TChatCompletionChunk[];
+  /** The `tool_calls` terminal for several parallel invocations, one entry
+   *  (own index and id) each. */
+  readonly emitToolCalls: (
+    calls: ReadonlyArray<{ readonly name: string; readonly args: unknown }>,
+  ) => TChatCompletionChunk[];
   /** Whether any model OUTPUT (content or thought) was observed. */
   readonly sawOutput: () => boolean;
   /** Accumulated visible content chars (usage estimation input). */
@@ -334,6 +339,26 @@ export const createAcpTurnState = (params: {
       total_tokens: promptTokens + completionTokens,
     };
   };
+  const emitToolCalls = (
+    calls: ReadonlyArray<{ readonly name: string; readonly args: unknown }>,
+  ): TChatCompletionChunk[] => {
+    const open = opener({
+      tool_calls: calls.map((call, index) => ({
+        index,
+        id: `call_${created.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        type: "function",
+        function: {
+          name: call.name,
+          arguments:
+            typeof call.args === "string"
+              ? call.args
+              : JSON.stringify(call.args ?? {}),
+        },
+      })),
+    });
+    const terminal = baseChunk({}, "tool_calls", usageRow());
+    return open !== null ? [open, terminal] : [terminal];
+  };
   return {
     handleUpdate: (update) => {
       if (typeof update !== "object" || update === null) return null;
@@ -392,24 +417,8 @@ export const createAcpTurnState = (params: {
       const content = opener({ content: extracted });
       return content !== null ? [content, terminal] : [terminal];
     },
-    emitToolCall: (name, args) => {
-      const open = opener({
-        tool_calls: [
-          {
-            index: 0,
-            id: `call_${created.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-            type: "function",
-            function: {
-              name,
-              arguments:
-                typeof args === "string" ? args : JSON.stringify(args ?? {}),
-            },
-          },
-        ],
-      });
-      const terminal = baseChunk({}, "tool_calls", usageRow());
-      return open !== null ? [open, terminal] : [terminal];
-    },
+    emitToolCall: (name, args) => emitToolCalls([{ name, args }]),
+    emitToolCalls,
     sawOutput: () => sawOutput,
     contentChars: () => outputChars,
   };

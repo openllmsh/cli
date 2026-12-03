@@ -41,6 +41,7 @@ import {
 } from "../client-encode";
 import { lookupCatalogEntry, planSigningKey } from "../config";
 import { errorJson } from "../cors";
+import { noteAgyVerification } from "../delegation/antigravity-verification";
 import { daemonApiKeyId } from "../env";
 import type { TExecutionIdentity } from "../execution-identity";
 import {
@@ -67,11 +68,13 @@ import {
   nativeServedKindsOf,
   nativeSessionModelKey,
 } from "../variant-adapters";
+import { advertisedToolSchema } from "./advertised-tool-schema";
 import type { TAntigravityNativeParams } from "./antigravity-acp";
 import {
   antigravityConversations,
   runAntigravityNative,
 } from "./antigravity-acp";
+import { AGY_VERIFICATION_REASON } from "./antigravity-common";
 import { antigravityConversationPlan } from "./antigravity-conversation";
 import { antigravityPinnedId } from "./antigravity-effort";
 import type { TAntigravityHeadlessParams } from "./antigravity-headless";
@@ -1477,7 +1480,10 @@ const routeAntigravity = (
   variant: TBridgeVariant,
   overrides: TNativeServeOverrides | undefined,
 ): TAntigravityRoute => {
-  const req = cursorRequestOf(params.canonical, { frameHistory: true });
+  const req = cursorRequestOf(params.canonical, {
+    frameHistory: true,
+    toolErrorSchema: advertisedToolSchema,
+  });
   if (req.promptText.length === 0 && req.images.length === 0) {
     return { kind: "declined", reason: "no user turn to answer" };
   }
@@ -1824,6 +1830,8 @@ const serveAntigravityHop = async (
   if (run === null || run.kind === "declined") {
     // Idempotent: a run that already settled the lease keeps its outcome.
     lease.abandon();
+    // Google holding the account: the provider page offers Verify account.
+    if (run?.reason === AGY_VERIFICATION_REASON) noteAgyVerification(true);
     return run === null
       ? declinedOutcome("antigravity: agy ACP unavailable: setup failed")
       : declinedOutcome(

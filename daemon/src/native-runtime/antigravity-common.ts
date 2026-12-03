@@ -31,11 +31,20 @@ const PLAN_RE =
  * message) → its class, or null when it names none. Account eligibility
  * and plan-gated models come first: their text can also mention sign-in.
  */
+/** The decline when Google holds the account for verification. */
+export const AGY_VERIFICATION_REASON =
+  "antigravity: Google account needs verification — use Verify account on the Providers page";
+
 export const classifyAgyMessage = (
   message: string,
 ): TAntigravityFailure | null => {
   // Google's onboarding refused the signed-in account (e.g. "User is
   // ineligible for free-tier … Verify your account", VALIDATION_REQUIRED).
+  // Google holds the account until it is verified: every model call 403s
+  // with "Verification Required … Verify your account to continue."
+  if (/Verification Required|Verify your account to continue/i.test(message)) {
+    return { reason: AGY_VERIFICATION_REASON, cooldown: "auth" };
+  }
   if (
     /Onboarding failed|not eligible for Antigravity|ineligible/i.test(message)
   ) {

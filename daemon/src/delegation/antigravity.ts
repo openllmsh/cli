@@ -63,6 +63,7 @@ import { daemonTempDir } from "../sandbox/working-set";
 import type { TAgyCliDeps, TAgyModelRow } from "./antigravity-cli";
 import {
   agyCliSignedIn,
+  readAgyEligibility,
   readAgyModels,
   readAgyUsage,
   removeAgySignIn,
@@ -70,10 +71,14 @@ import {
 import type { TAgyLogin } from "./antigravity-cli-login";
 import { startAgyLogin } from "./antigravity-cli-login";
 import { ANTIGRAVITY_PLANS_URL } from "./antigravity-usage";
+import {
+  agyVerificationRequired,
+  noteAgyVerification,
+} from "./antigravity-verification";
 import { loginWiring } from "./delegate-shared";
 import { detailedFromCliList, listWithReason } from "./fetch-model-list";
 import { ensureNoBrowserShimDir } from "./headless-login";
-import type { TConnectResult } from "./login-flow";
+import type { TConnectResult, TLoginFlowCtx } from "./login-flow";
 import {
   emitLoginFailed,
   emitLoginStarted,
@@ -99,6 +104,75 @@ import {
 const PROVIDER = "antigravity" as const;
 /** Google's own login window budget (t3code uses the same 300 s). */
 const LOGIN_TIMEOUT_MS = 300_000;
+/** While Google holds the account, how often the open dialog re-checks. */
+const VERIFY_POLL_MS = 10_000;
+
+/** The sign-in dialog's message when Google's verification never cleared. */
+export const AGY_VERIFY_UNFINISHED =
+  "Google needs you to verify this account. Open the verification link, finish it, then press Verify account again.";
+
+type TVerifyOutcome = "eligible" | "unfinished" | "cancelled";
+
+/**
+ * Google is holding the signed-in account for verification: show the link in
+ * the open sign-in dialog (a URL-only prompt, delivered only to the device
+ * that pressed Connect) and re-check until Google lets it through, the user
+ * cancels, or the sign-in window closes. `first` is the check that found it.
+ */
+const awaitAgyVerification = async (
+  flow: TLoginFlowCtx,
+  agyBin: string,
+  first: { readonly url: string },
+): Promise<TVerifyOutcome> => {
+  let shown = "";
+  const show = (url: string): void => {
+    if (url === shown) return;
+    shown = url;
+    logInfo(
+      "antigravity-connect",
+      "Google account verification surfaced (agy)",
+      {
+        urlLen: url.length,
+      },
+    );
+    publishPendingAuth(flow, PROVIDER, { url, code: "" });
+  };
+  show(first.url);
+  const deadline = Date.now() + LOGIN_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    // Short ticks so a cancel lands at once; a check only every poll.
+    for (let waited = 0; waited < VERIFY_POLL_MS; waited += 500) {
+      if (wiring.slot.wasCancelled()) return "cancelled";
+      await Bun.sleep(500);
+    }
+    if (wiring.slot.wasCancelled()) return "cancelled";
+    const standing = await readAgyEligibility(agyDeps(agyBin));
+    if (standing.kind === "eligible") return "eligible";
+    if (standing.kind === "verify") show(standing.url);
+  }
+  return "unfinished";
+};
+
+/** The terminal for a verification that did not clear. */
+const finishUnverified = (
+  flow: TLoginFlowCtx,
+  outcome: TVerifyOutcome,
+): boolean => {
+  if (outcome === "unfinished") {
+    finalizeLoginTerminal({
+      flow,
+      event: {
+        kind: "failed",
+        code: "prompt_timeout",
+        message: AGY_VERIFY_UNFINISHED,
+        retryable: true,
+      },
+      provider: PROVIDER,
+      clearPending: true,
+    });
+  }
+  return false;
+};
 const URL_WAIT_MS = 60_000;
 
 const INSTALL_HINT =
@@ -305,6 +379,8 @@ const connect = (): Promise<TConnectResult> =>
         // Already signed in: a model list the sign-in failed to capture is
         // captured now (this Connect is the user asking; never a probe).
         connected: async (): Promise<boolean> => {
+          // Held for verification: Connect runs the verify step instead.
+          if (agyVerificationRequired()) return false;
           const yes = await agyCliSignedIn(agyHome());
           const agyBin = resolveAntigravityCli();
           if (yes && agyBin !== null && readAgyModelsFile() === null) {
@@ -344,6 +420,49 @@ const connect = (): Promise<TConnectResult> =>
         });
         wiring.slot.end(flow.flowId);
         return { connected: false, detail: message };
+      }
+      // Already signed in (Connect only gets here for a held account): no new
+      // sign-in, only Google's verification.
+      if (await signedIn()) {
+        emitLoginStarted(flow);
+        const standing = await readAgyEligibility(agyDeps(agyBin));
+        if (standing.kind !== "verify" || wiring.slot.wasCancelled()) {
+          // Through (or nothing to tell): the account stands as it is.
+          if (standing.kind !== "verify") noteAgyVerification(false);
+          if (!wiring.slot.wasCancelled()) {
+            finalizeLoginTerminal({
+              flow,
+              event: { kind: "succeeded" },
+              provider: PROVIDER,
+              clearPending: true,
+            });
+          }
+          wiring.slot.end(flow.flowId);
+          return { connected: true, detail: wiring.connectedDetail };
+        }
+        void awaitAgyVerification(flow, agyBin, standing)
+          .then(async (outcome): Promise<void> => {
+            if (outcome !== "eligible") {
+              finishUnverified(flow, outcome);
+              return;
+            }
+            if (readAgyModelsFile() === null) await captureAgyModels(agyBin);
+            if (wiring.slot.wasCancelled()) return;
+            finalizeLoginTerminal({
+              flow,
+              event: { kind: "succeeded" },
+              provider: PROVIDER,
+              clearPending: true,
+            });
+          })
+          .catch((error: unknown) => logError("antigravity-connect", error))
+          .finally(() => wiring.slot.end(flow.flowId));
+        return {
+          connected: false,
+          pending: true,
+          detail:
+            "Google needs you to verify this account: open the link, finish verifying, and this updates on its own.",
+        };
       }
       let scratch: string;
       try {
@@ -413,6 +532,18 @@ const connect = (): Promise<TConnectResult> =>
               deleted = true;
             } catch (error) {
               logError("antigravity-connect", error);
+            }
+            // Google may hold the new account for verification: the dialog
+            // shows its link and waits for it before the sign-in completes.
+            const standing = await readAgyEligibility(agyDeps(agyBin));
+            if (standing.kind === "verify") {
+              const verified = await awaitAgyVerification(
+                flow,
+                agyBin,
+                standing,
+              );
+              if (verified !== "eligible")
+                return finishUnverified(flow, verified);
             }
             const captured = await captureAgyModels(agyBin);
             // The sign-in stands either way; with none of the three, the old
@@ -545,6 +676,12 @@ export const antigravityDelegate: TProviderDelegate = {
                 ? { flow_id: pending.flowId }
                 : {}),
             },
+          }
+        : {}),
+      ...(connected && agyVerificationRequired()
+        ? {
+            account_action: "verify_account" as const,
+            detail: "Google needs you to verify this account",
           }
         : {}),
       ...(connected
