@@ -70,7 +70,10 @@ import { advertisedToolSchema } from "./advertised-tool-schema";
 import { ensureAntigravityCliSettings } from "./antigravity-cli-settings";
 import type { TAntigravityFailure } from "./antigravity-common";
 import { classifyAgyMessage, prepareAgySpawn } from "./antigravity-common";
-import type { TAntigravityReply } from "./antigravity-conversation";
+import type {
+  TAntigravityDelta,
+  TAntigravityReply,
+} from "./antigravity-conversation";
 import { antigravityPinnedFromAvailable } from "./antigravity-effort";
 import { antigravitySpawnEnv } from "./antigravity-env";
 import { confineAgyArgv } from "./antigravity-seatbelt";
@@ -80,7 +83,7 @@ import {
   readStepWatermark,
 } from "./antigravity-turn-outcome";
 import { AcpClient, AcpRpcError, createAcpTurnState } from "./cursor-acp";
-import type { TCursorMcpServer } from "./cursor-mcp-server";
+import type { TCursorMcpServer, TCursorToolReply } from "./cursor-mcp-server";
 import { startCursorMcpServer } from "./cursor-mcp-server";
 import type { TCursorImage, TCursorTool } from "./cursor-request";
 import { acpPromptBlocks } from "./cursor-request";
@@ -570,6 +573,40 @@ type TWarmRoute = {
   allowedMcpTools: ReadonlySet<string>;
 };
 
+/**
+ * How long a caller-tool call stays held for the client's real result before
+ * the turn falls back to cancel-and-reprompt. agy itself drops a held MCP
+ * call at 180s (measured on agy 1.5.23, with no response headers sent), so
+ * this stays safely under it.
+ */
+export const ANTIGRAVITY_PARK_MS = 165_000;
+/** A prompt that can park spans the client's tool rounds; its liveness is
+ *  each request's idle watchdog, not this. */
+const ANTIGRAVITY_PARKED_PROMPT_TIMEOUT_MS = 30 * 60_000;
+
+/**
+ * A conversation turn handed its tool calls to the client WITHOUT ending the
+ * agent's turn (#1152): the prompt is still running and every call is held
+ * on the loopback MCP server. The follow-up answers the held calls with the
+ * client's real results and takes over the prompt — agy records the real
+ * results instead of "Cancelled.". A follow-up that doesn't fit, or none
+ * before {@link ANTIGRAVITY_PARK_MS}, falls back to {@link releaseParked}.
+ */
+type TParkedTurn = {
+  readonly agent: TWarmAgent;
+  readonly sessionId: string;
+  /** The still-running `session/prompt`. */
+  readonly prompt: Promise<unknown>;
+  /** agy's step log position when the prompt started (outcome checks). */
+  readonly stepWatermark: number | undefined;
+  /** The held calls, in the order the turn emitted them. */
+  readonly calls: ReadonlyArray<{
+    readonly name: string;
+    readonly reply: TCursorToolReply;
+  }>;
+  timer: ReturnType<typeof setTimeout> | undefined;
+};
+
 /** One conversation's persistent ACP session. */
 type TConversation = {
   readonly id: string;
@@ -580,7 +617,13 @@ type TConversation = {
   /** Loopback MCP server for the caller's tools, alive as long as the
    *  conversation; its callback is the leasing turn's (`handler`). */
   readonly mcp: TCursorMcpServer | null;
-  readonly handler: { current: ((name: string, args: unknown) => void) | null };
+  readonly handler: {
+    current:
+      | ((name: string, args: unknown, reply?: TCursorToolReply) => void)
+      | null;
+  };
+  /** A turn waiting on the client's tool results (see {@link TParkedTurn}). */
+  parked: TParkedTurn | null;
   /** Process identity the session was opened on (argv + env + epoch). */
   readonly warmKey: string;
   readonly home: string;
@@ -712,6 +755,12 @@ const removeFromIdlePool = (agent: TWarmAgent): void => {
 /** Forget a conversation: its process, loopback MCP server and cwd go. */
 const dropConversation = (conv: TConversation): void => {
   conversations.delete(conv.id);
+  const parked = conv.parked;
+  if (parked !== null) {
+    conv.parked = null;
+    clearTimeout(parked.timer);
+    retireWarmAgent(parked.agent, parked.sessionId);
+  }
   const agent = conv.agent;
   conv.agent = null;
   if (agent !== null) {
@@ -720,6 +769,63 @@ const dropConversation = (conv: TConversation): void => {
   }
   conv.mcp?.stop();
   removeDir(conv.cwd);
+};
+
+/**
+ * End a parked turn the pre-#1152 way: answer its held calls "Cancelled.",
+ * cancel the prompt and, once it settles, park the session's process as an
+ * ordinary idle conversation (the follow-up then prompts the results as
+ * text). The conversation is busy meanwhile; `settled` is what a follow-up
+ * waits on.
+ */
+const releaseParked = (
+  conv: TConversation,
+  settleMs = 10_000,
+): Promise<void> => {
+  const parked = conv.parked;
+  if (parked === null) return conv.settled ?? Promise.resolve();
+  conv.parked = null;
+  clearTimeout(parked.timer);
+  conv.busy = true;
+  for (const call of parked.calls) {
+    call.reply({ text: "Cancelled.", isError: true });
+  }
+  parked.agent.client.notify("session/cancel", {
+    sessionId: parked.sessionId,
+  });
+  const done = (async (): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = await Promise.race([
+      parked.prompt.then(
+        () => true,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), settleMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    conv.busy = false;
+    conv.settled = null;
+    conv.lastUsed = Date.now();
+    const agent = parked.agent;
+    if (
+      settled &&
+      conversations.has(conv.id) &&
+      agent.client.isAlive() &&
+      agent.epoch === warmEpoch &&
+      !homeGenerationStale(agent)
+    ) {
+      agent.conv = conv;
+      conv.agent = agent;
+      releaseWarmAgent(agent, ANTIGRAVITY_WARM_IDLE_TTL_MS);
+    } else {
+      // The session is still there to reattach; only the process goes.
+      retireWarmAgent(agent, settled ? null : parked.sessionId);
+    }
+  })();
+  conv.settled = done;
+  return done;
 };
 
 let sweepTimer: ReturnType<typeof setInterval> | undefined;
@@ -882,11 +988,9 @@ export const antigravityWarmPoolSize = (): number => idlePool.length;
  */
 export type TAntigravityConversation = {
   readonly lease: TSessionLease;
-  /** What a CONTINUED session is prompted with: only the new turn(s). */
-  readonly delta: {
-    readonly promptText: string;
-    readonly images: ReadonlyArray<TCursorImage>;
-  };
+  /** What a CONTINUED session is prompted with: only the new turn(s), and
+   *  the tool results among them for a parked turn. */
+  readonly delta: TAntigravityDelta;
   readonly nextKey: (reply: TAntigravityReply) => string;
 };
 
@@ -924,6 +1028,9 @@ export type TAntigravityNativeParams = {
   /** How long the first caller-tool call waits for parallel siblings
    *  (default {@link ANTIGRAVITY_TOOL_CALL_BATCH_MS}). */
   readonly toolCallBatchMs?: number;
+  /** How long a parked turn waits for the client's tool results (default
+   *  {@link ANTIGRAVITY_PARK_MS}). */
+  readonly parkMs?: number;
   /** Continue this conversation's ACP session (see {@link TAntigravityConversation}). */
   readonly conversation?: TAntigravityConversation;
   /** Sign-in gate (default {@link agyCliSignedIn}: metadata only). */
@@ -937,6 +1044,40 @@ export type TAntigravityNativeParams = {
   /** Spawn unconfined (default {@link unwrapAntigravityCliSpawn}: macOS, where
    *  `agy` must reach the isolated keychain through `/usr/bin/security`). */
   readonly probe?: boolean;
+};
+
+/**
+ * Answer a parked turn's held calls with the client's results, in order.
+ * Text sent beside them (a client's reminder) rides the last result; a
+ * failed call also carries the tool's expected schema, as the prompt-text
+ * path does, so the model corrects the call instead of repeating it.
+ */
+const answerParkedCalls = (
+  parked: TParkedTurn,
+  delta: TAntigravityConversation["delta"],
+  tools: ReadonlyArray<TCursorTool>,
+): void => {
+  const last = parked.calls.length - 1;
+  parked.calls.forEach((call, i) => {
+    const result = delta.toolResults[i];
+    if (result === undefined) {
+      call.reply({ text: "No result was returned.", isError: true });
+      return;
+    }
+    const tool = tools.find((t) => t.name === call.name);
+    const schema =
+      result.isError && tool !== undefined
+        ? `\nExpected inputSchema for ${tool.name}: ${JSON.stringify(
+            advertisedToolSchema(tool.parameters),
+          )}`
+        : "";
+    const context =
+      i === last && delta.otherText.length > 0 ? `\n\n${delta.otherText}` : "";
+    call.reply({
+      text: `${result.text}${schema}${context}`,
+      isError: result.isError,
+    });
+  });
 };
 
 /**
@@ -1063,6 +1204,28 @@ export const runAntigravityNative = async (
     await prior.settled;
     prior = leasedId !== null ? (conversations.get(leasedId) ?? null) : null;
   }
+  // A turn parked on its tool calls: a follow-up carrying exactly their
+  // results takes it over; anything else ends it the old way first.
+  let adoptPark: TParkedTurn | null = null;
+  if (prior !== null && prior.parked !== null) {
+    const parked = prior.parked;
+    if (
+      cv !== undefined &&
+      cv.delta.onlyToolResults &&
+      cv.delta.toolResults.length === parked.calls.length &&
+      parked.agent.key === warmKey &&
+      parked.agent.epoch === warmEpoch &&
+      !homeGenerationStale(parked.agent) &&
+      parked.agent.client.isAlive()
+    ) {
+      adoptPark = parked;
+      prior.parked = null;
+      clearTimeout(parked.timer);
+    } else {
+      await releaseParked(prior);
+      prior = leasedId !== null ? (conversations.get(leasedId) ?? null) : null;
+    }
+  }
   if (
     prior !== null &&
     (prior.busy ||
@@ -1136,6 +1299,10 @@ export const runAntigravityNative = async (
     }
     push("end");
   };
+  /** This turn's `session/prompt` (its own, or the parked one it adopted)
+   *  and agy's step log position when it started. */
+  let livePrompt: Promise<unknown> | null = null;
+  let liveWatermark: number | undefined;
   let contextUsed = 0;
   let replyText = "";
   const replyCalls: Array<{ name: string; arguments: string }> = [];
@@ -1361,8 +1528,11 @@ export const runAntigravityNative = async (
   /** Caller tool calls gathered for this turn's handoff. agy issues parallel
    *  calls as concurrent `tools/call`s: every one inside the window becomes
    *  its own `tool_calls` entry rather than only the first (#1152). */
-  const batchedCalls: Array<{ readonly name: string; readonly args: unknown }> =
-    [];
+  const batchedCalls: Array<{
+    readonly name: string;
+    readonly args: unknown;
+    readonly reply: TCursorToolReply | undefined;
+  }> = [];
   let batchTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** The gathered calls end the turn with OpenAI `tool_calls`. */
@@ -1387,6 +1557,7 @@ export const runAntigravityNative = async (
       endWith(chunks, "cancel");
       return;
     }
+    if (parkTurn(chunks, calls)) return;
     // Hold the terminal until the cancelled prompt settles (bounded): its
     // exact usage replaces the context estimate. The follow-up already waits
     // on `settled`, so nothing is lost by the wait.
@@ -1395,9 +1566,78 @@ export const runAntigravityNative = async (
     cleanup("keep");
   };
 
-  const onToolCall = (name: string, args: unknown): void => {
+  /**
+   * Hand the calls to the client but keep agy's turn running (#1152): the
+   * prompt stays in flight, the calls stay held, and the follow-up answers
+   * them with the real results. False → not parkable here; the caller ends
+   * the turn the old way (cancel, results as prompt text).
+   */
+  const parkTurn = (
+    chunks: ReadonlyArray<TChatCompletionChunk>,
+    calls: ReadonlyArray<{
+      readonly name: string;
+      readonly reply: TCursorToolReply | undefined;
+    }>,
+  ): boolean => {
+    const held = conv;
+    const owned = agent;
+    const prompt = livePrompt;
+    if (
+      held === null ||
+      cv === undefined ||
+      owned === null ||
+      sessionId === null ||
+      prompt === null ||
+      params.currentSignInEpoch() !== params.signInEpoch ||
+      held.epoch !== warmEpoch ||
+      homeGenerationStale(held)
+    ) {
+      return false;
+    }
+    const replies: Array<{ name: string; reply: TCursorToolReply }> = [];
+    for (const call of calls) {
+      if (call.reply === undefined) return false;
+      replies.push({ name: call.name, reply: call.reply });
+    }
+    ended = true;
+    cleaned = true;
+    clearTimeout(idleTimer);
+    rearmIdleWatchdog = null;
+    params.signal.removeEventListener("abort", abort);
+    handler.current = null;
+    owned.route.onUpdate = null;
+    owned.route.allowedMcpTools = new Set();
+    held.sessionId = sessionId;
+    held.busy = false;
+    held.lastUsed = Date.now();
+    const parked: TParkedTurn = {
+      agent: owned,
+      sessionId,
+      prompt,
+      stepWatermark: liveWatermark,
+      calls: replies,
+      timer: undefined,
+    };
+    held.parked = parked;
+    parked.timer = setTimeout(() => {
+      if (held.parked === parked) void releaseParked(held);
+    }, params.parkMs ?? ANTIGRAVITY_PARK_MS);
+    cv.lease.commit(
+      cv.nextKey({ text: replyText, toolCalls: replyCalls }),
+      held.id,
+    );
+    for (const chunk of chunks) push(chunk);
+    push("end");
+    return true;
+  };
+
+  const onToolCall = (
+    name: string,
+    args: unknown,
+    reply?: TCursorToolReply,
+  ): void => {
     if (ended) return;
-    batchedCalls.push({ name, args });
+    batchedCalls.push({ name, args, reply });
     if (batchTimer !== undefined) return;
     batchTimer = setTimeout(
       flushToolCalls,
@@ -1624,7 +1864,7 @@ export const runAntigravityNative = async (
     if ((params.tools?.length ?? 0) > 0 && conv?.mcp == null) {
       const server = startCursorMcpServer({
         tools: params.tools ?? [],
-        onToolCall: (name, args) => handler.current?.(name, args),
+        onToolCall: (name, args, reply) => handler.current?.(name, args, reply),
         // A persistent session must never record a fake tool success.
         holdToolCalls: cv !== undefined,
         advertise: advertiseAntigravityTool,
@@ -1643,6 +1883,7 @@ export const runAntigravityNative = async (
           agent: null,
           busy: true,
           settled: null,
+          parked: null,
           lastUsed: Date.now(),
         };
         trackConversation(conv);
@@ -1664,11 +1905,16 @@ export const runAntigravityNative = async (
         agent: null,
         busy: true,
         settled: null,
+        parked: null,
         lastUsed: Date.now(),
       };
       trackConversation(conv);
     }
-    if (prior !== null) attached = await attachExisting(prior);
+    if (adoptPark !== null) {
+      // The parked process still holds the session, mid-prompt.
+      adopt(adoptPark.agent);
+      attached = true;
+    } else if (prior !== null) attached = await attachExisting(prior);
     let opened: unknown = null;
     if (!attached) {
       opened = await openFresh();
@@ -1737,12 +1983,23 @@ export const runAntigravityNative = async (
   promptSent = true;
   // Only steps this prompt adds are judged (agy's own per-session log).
   const turnSessionId = sessionId;
-  const stepWatermark = readStepWatermark(home, turnSessionId);
-  const prompt = owned.client.request(
-    "session/prompt",
-    { sessionId, prompt: acpPromptBlocks(promptText, promptImages) },
-    params.turnTimeoutMs ?? ANTIGRAVITY_TURN_TIMEOUT_MS,
-  );
+  const stepWatermark =
+    adoptPark !== null
+      ? adoptPark.stepWatermark
+      : readStepWatermark(home, turnSessionId);
+  const prompt =
+    adoptPark !== null
+      ? adoptPark.prompt
+      : owned.client.request(
+          "session/prompt",
+          { sessionId, prompt: acpPromptBlocks(promptText, promptImages) },
+          params.turnTimeoutMs ??
+            (cv !== undefined && (params.tools?.length ?? 0) > 0
+              ? ANTIGRAVITY_PARKED_PROMPT_TIMEOUT_MS
+              : ANTIGRAVITY_TURN_TIMEOUT_MS),
+        );
+  livePrompt = prompt;
+  liveWatermark = stepWatermark;
   promptOutcome = prompt.then(
     (result) => ({ settled: true, result }),
     () => ({ settled: false, result: null }),
@@ -1816,6 +2073,10 @@ export const runAntigravityNative = async (
       const failure = classifyAntigravityFailure(error);
       failStream(new Error(failure.reason), failure.cooldown);
     });
+
+  if (adoptPark !== null && cv !== undefined) {
+    answerParkedCalls(adoptPark, cv.delta, params.tools ?? []);
+  }
 
   // Deadline timer (reset on activity) — short test `idleMs` fires exactly
   // instead of waiting out a 1s poll cadence. Production 60s budget unchanged.
