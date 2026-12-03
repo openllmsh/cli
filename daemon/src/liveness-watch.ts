@@ -95,6 +95,9 @@ const writeBeat = (): void => {
  * boot that process made its last progress: seconds means it was still alive
  * when it stopped, much longer means it was stalled or the machine was hung.
  */
+const DOCTOR_MAX_MS = 86_400_000;
+const DOCTOR_MAX_COUNT = 1_000_000;
+
 export const reportPreviousBeat = (now: number): void => {
   const prev = readBeat();
   if (prev === null || prev.pid === process.pid) return;
@@ -104,9 +107,15 @@ export const reportPreviousBeat = (now: number): void => {
   } catch {
     return;
   }
+  // Clamped to the doctor schema's caps (a day; a million), so a box that
+  // was down longest still reports "at least this long" instead of dropping
+  // the field.
   const timings = {
-    elapsed_ms: Math.max(0, Math.round(now - lastBeatAt)),
-    repeat_count: prev.seq,
+    elapsed_ms: Math.min(
+      DOCTOR_MAX_MS,
+      Math.max(0, Math.round(now - lastBeatAt)),
+    ),
+    repeat_count: Math.min(DOCTOR_MAX_COUNT, prev.seq),
   };
   if (prev.phase === "serving") {
     logInfo(

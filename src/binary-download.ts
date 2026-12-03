@@ -100,7 +100,17 @@ export const downloadToFileWithStallTimeout = async (
       bump();
       return value;
     };
-    const first = await next();
+    // Gather at least the two gzip magic bytes before deciding: a server
+    // may send a 1-byte first chunk.
+    let first: Uint8Array | null = await next();
+    while (first !== null && first.byteLength < 2) {
+      const more = await next();
+      if (more === null) break;
+      const joined = new Uint8Array(first.byteLength + more.byteLength);
+      joined.set(first);
+      joined.set(more, first.byteLength);
+      first = joined;
+    }
     const gzipped =
       first !== null &&
       first.byteLength >= 2 &&
