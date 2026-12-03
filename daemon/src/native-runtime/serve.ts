@@ -78,7 +78,10 @@ import {
   runAntigravityNative,
 } from "./antigravity-acp";
 import { AGY_VERIFICATION_REASON } from "./antigravity-common";
-import { antigravityConversationPlan } from "./antigravity-conversation";
+import {
+  antigravityConversationPlan,
+  antigravityToolImagesOf,
+} from "./antigravity-conversation";
 import { antigravityPinnedId } from "./antigravity-effort";
 import type { TAntigravityHeadlessParams } from "./antigravity-headless";
 import {
@@ -1808,6 +1811,7 @@ const serveAntigravityHop = async (
     home: env.HOME ?? "",
     epoch,
     tools: route.req.tools,
+    toolImages: antigravityToolImagesOf(params.surface, params.rawBody),
   });
   const lease = await antigravityConversations.lease(
     plan.continueKey ?? `first:${crypto.randomUUID()}`,

@@ -38,6 +38,9 @@ export type TAntigravityConversationIdentity = {
   /** The account epoch (`antigravityHeadlessEpoch()`). */
   readonly epoch: number;
   readonly tools: ReadonlyArray<TCursorTool>;
+  /** Images inside the client's tool results, by `tool_call_id` (the
+   *  canonical tool message is text only: {@link antigravityToolImagesOf}). */
+  readonly toolImages?: ReadonlyMap<string, ReadonlyArray<TCursorImage>>;
 };
 
 /** One tool result the client sent back, in the order of its calls. */
@@ -46,6 +49,8 @@ export type TAntigravityToolResult = {
   readonly isError: boolean;
   /** The `tool_call_id` it answers. */
   readonly callId: string;
+  /** Images the tool returned (a screenshot the model must see). */
+  readonly images: ReadonlyArray<TCursorImage>;
 };
 
 export type TAntigravityDelta = {
@@ -200,6 +205,12 @@ export const antigravityConversationPlan = (
     const i = id === undefined ? -1 : callOrder.indexOf(id);
     return i < 0 ? callOrder.length : i;
   };
+  const imagesFor = (
+    m: Extract<TMessage, { role: "tool" }>,
+  ): ReadonlyArray<TCursorImage> => [
+    ...dataUrlImagesOf(m.content),
+    ...(identity.toolImages?.get(m.tool_call_id) ?? []),
+  ];
   const ranked: Array<{ rank: number; result: TAntigravityToolResult }> = [];
   const otherTexts: string[] = [];
   for (const m of deltaMessages) {
@@ -210,8 +221,18 @@ export const antigravityConversationPlan = (
         rank: rank(m.tool_call_id),
         result:
           failed !== null
-            ? { text: failed, isError: true, callId: m.tool_call_id }
-            : { text, isError: false, callId: m.tool_call_id },
+            ? {
+                text: failed,
+                isError: true,
+                callId: m.tool_call_id,
+                images: imagesFor(m),
+              }
+            : {
+                text,
+                isError: false,
+                callId: m.tool_call_id,
+                images: imagesFor(m),
+              },
       });
     } else if (text.length > 0) {
       otherTexts.push(text);
@@ -224,7 +245,14 @@ export const antigravityConversationPlan = (
   const toolResults = ranked
     .sort((a, b) => a.rank - b.rank)
     .map((r) => r.result);
-  const onlyToolResults = toolResults.length > 0 && delta.images.length === 0;
+  // A tool result's own images ride its answer (MCP image content); only an
+  // image the client sent beside the results needs a prompt of its own. The
+  // delta's prompt keeps them all, for the cancel-and-reprompt fallback.
+  const sideImages = cursorRequestOf({
+    ...canonical,
+    messages: deltaMessages.filter((m) => m.role !== "tool"),
+  }).images;
+  const onlyToolResults = toolResults.length > 0 && sideImages.length === 0;
   return {
     continueKey:
       lastAssistant >= 0 && deltaMessages.length > 0 && !lateSystem
@@ -247,4 +275,74 @@ export const antigravityConversationPlan = (
         normalizedAssistant(reply.text, reply.toolCalls),
       ]),
   };
+};
+
+/** `data:` image parts of a canonical message (an OpenAI-shaped client's
+ *  tool result). */
+const dataUrlImagesOf = (
+  content: TMessage["content"],
+): ReadonlyArray<TCursorImage> => {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((part) => {
+    const p = part as {
+      readonly type?: unknown;
+      readonly image_url?: { readonly url?: unknown };
+    };
+    const url = p.type === "image_url" ? p.image_url?.url : undefined;
+    if (typeof url !== "string") return [];
+    const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(url);
+    return m?.[1] !== undefined && m[2] !== undefined
+      ? [{ mimeType: m[1], data: m[2] }]
+      : [];
+  });
+};
+
+/**
+ * Images inside an Anthropic-shaped request's `tool_result` blocks, by
+ * `tool_use_id`. The canonical tool message keeps only their text (an
+ * "[image content omitted…]" note), so the Antigravity hop reads them off
+ * the client's own body to hand agy the screenshot itself.
+ */
+export const antigravityToolImagesOf = (
+  surface: string,
+  rawBody: unknown,
+): ReadonlyMap<string, ReadonlyArray<TCursorImage>> => {
+  const out = new Map<string, ReadonlyArray<TCursorImage>>();
+  if (surface !== "messages") return out;
+  const messages = (rawBody as { readonly messages?: unknown } | null)
+    ?.messages;
+  if (!Array.isArray(messages)) return out;
+  for (const message of messages) {
+    const blocks = (message as { readonly content?: unknown }).content;
+    if (!Array.isArray(blocks)) continue;
+    for (const block of blocks) {
+      const b = block as {
+        readonly type?: unknown;
+        readonly tool_use_id?: unknown;
+        readonly content?: unknown;
+      };
+      if (b.type !== "tool_result" || typeof b.tool_use_id !== "string") {
+        continue;
+      }
+      if (!Array.isArray(b.content)) continue;
+      const images = b.content.flatMap((part) => {
+        const p = part as {
+          readonly type?: unknown;
+          readonly source?: {
+            readonly type?: unknown;
+            readonly media_type?: unknown;
+            readonly data?: unknown;
+          };
+        };
+        return p.type === "image" &&
+          p.source?.type === "base64" &&
+          typeof p.source.media_type === "string" &&
+          typeof p.source.data === "string"
+          ? [{ mimeType: p.source.media_type, data: p.source.data }]
+          : [];
+      });
+      if (images.length > 0) out.set(b.tool_use_id, images);
+    }
+  }
+  return out;
 };

@@ -1104,6 +1104,7 @@ const answerParkedCalls = (
     call.reply({
       text: `${result.text}${schema}${context}`,
       isError: result.isError,
+      ...(result.images.length > 0 ? { images: result.images } : {}),
     });
   });
 };
