@@ -16,7 +16,6 @@
 
 import { createHash } from "node:crypto";
 import type { TChatCompletionRequest } from "@openllmsh/sdk/protocol";
-import { unmarkToolError } from "@openllmsh/sdk/wire/lib/tool-error-marker";
 import type { TCursorImage, TCursorTool } from "./cursor-request";
 import { cursorRequestOf } from "./cursor-request";
 
@@ -40,32 +39,14 @@ export type TAntigravityConversationIdentity = {
   readonly tools: ReadonlyArray<TCursorTool>;
 };
 
-/** One tool result the client sent back, in the order of its calls. */
-export type TAntigravityToolResult = {
-  readonly text: string;
-  readonly isError: boolean;
-};
-
-export type TAntigravityDelta = {
-  /** The new turn(s) as prompt text (a continued session's prompt). */
-  readonly promptText: string;
-  readonly images: ReadonlyArray<TCursorImage>;
-  /** The tool results among them, in message order — what a parked tool
-   *  call is answered with instead of a new prompt. */
-  readonly toolResults: ReadonlyArray<TAntigravityToolResult>;
-  /** Any other text sent with them (e.g. a client's reminder beside a
-   *  tool result); empty when there is none. */
-  readonly otherText: string;
-  /** The delta is tool results (plus context text) that a parked call can
-   *  take: no images, which a tool result cannot carry. */
-  readonly onlyToolResults: boolean;
-};
-
 export type TAntigravityConversationPlan = {
   /** The conversation to continue; null when there is no assistant turn yet. */
   readonly continueKey: string | null;
   /** Only what follows the last assistant turn (user and tool-result turns). */
-  readonly delta: TAntigravityDelta;
+  readonly delta: {
+    readonly promptText: string;
+    readonly images: ReadonlyArray<TCursorImage>;
+  };
   /** The key the conversation lands under once `reply` is the assistant turn. */
   readonly nextKey: (reply: TAntigravityReply) => string;
 };
@@ -187,26 +168,6 @@ export const antigravityConversationPlan = (
   const lateSystem = afterAssistant.some((m) => m.role === "system");
   const deltaMessages = afterAssistant.filter((m) => m.role !== "system");
   const delta = cursorRequestOf({ ...canonical, messages: deltaMessages });
-  const toolResults: TAntigravityToolResult[] = [];
-  const otherTexts: string[] = [];
-  for (const m of deltaMessages) {
-    const text = textOf(m.content);
-    if (m.role === "tool") {
-      const failed = unmarkToolError(text);
-      toolResults.push(
-        failed !== null
-          ? { text: failed, isError: true }
-          : { text, isError: false },
-      );
-    } else if (text.length > 0) {
-      otherTexts.push(text);
-    }
-  }
-  // Text beside the results is context for them: the delta ends where the
-  // next assistant turn starts, so it holds no new request of its own (a
-  // client's reminders ride the tool-result turn as their own user message).
-  // Images have no place in a tool result.
-  const onlyToolResults = toolResults.length > 0 && delta.images.length === 0;
   return {
     continueKey:
       lastAssistant >= 0 && deltaMessages.length > 0 && !lateSystem
@@ -216,13 +177,7 @@ export const antigravityConversationPlan = (
             turnsOf(lastAssistant + 1),
           )
         : null,
-    delta: {
-      promptText: delta.promptText,
-      images: delta.images,
-      toolResults,
-      otherText: otherTexts.join("\n\n"),
-      onlyToolResults,
-    },
+    delta: { promptText: delta.promptText, images: delta.images },
     nextKey: (reply) =>
       keyOf(identity, systemOf(messages.length), [
         ...turnsOf(messages.length),

@@ -22,17 +22,6 @@
 import { randomUUID } from "node:crypto";
 import type { TCursorTool } from "./cursor-request";
 
-/** What a held `tools/call` is answered with. */
-export type TCursorToolAnswer = {
-  readonly text: string;
-  readonly isError: boolean;
-};
-
-/** Answers one held call (first answer wins; later ones are ignored). */
-export type TCursorToolReply = (answer: TCursorToolAnswer) => void;
-
-const CANCELLED: TCursorToolAnswer = { text: "Cancelled.", isError: true };
-
 export type TCursorMcpServer = {
   readonly url: string;
   readonly headers: ReadonlyArray<{
@@ -69,13 +58,7 @@ const rpcError = (
  */
 export const startCursorMcpServer = (params: {
   readonly tools: ReadonlyArray<TCursorTool>;
-  /** `reply` answers the call with the client's real result — held calls
-   *  only ({@link holdToolCalls}); absent otherwise. */
-  readonly onToolCall: (
-    name: string,
-    args: unknown,
-    reply?: TCursorToolReply,
-  ) => void;
+  readonly onToolCall: (name: string, args: unknown) => void;
   /** Closed method vocabulary only — never arguments or bearer metadata. */
   readonly onRequest?: (
     method: "initialize" | "tools/list" | "tools/call",
@@ -84,9 +67,9 @@ export const startCursorMcpServer = (params: {
    * Persistent-session mode: a `tools/call` is NEVER answered with a fake
    * success (the agent would record it, and the client's real tool result
    * would then be a second result for one call). The response is held until
-   * `reply` answers it with the client's real result, or — the agent dropped
-   * the request, the server stopped, or `releaseHeld` ran — as a cancelled
-   * error. Every call is held, not only the first.
+   * the agent drops the request (its prompt was cancelled) or the server
+   * stops, then answered as a cancelled error. Every call is held, not only
+   * the first.
    */
   readonly holdToolCalls?: boolean;
   /**
@@ -97,9 +80,9 @@ export const startCursorMcpServer = (params: {
   readonly advertise?: (tool: TCursorTool) => Record<string, unknown>;
 }): TCursorMcpServer => {
   const token = randomUUID();
-  const held = new Set<TCursorToolReply>();
+  const held = new Set<() => void>();
   const releaseHeld = (): void => {
-    for (const reply of [...held]) reply(CANCELLED);
+    for (const release of held) release();
     held.clear();
   };
   const server = Bun.serve({
@@ -162,22 +145,17 @@ export const startCursorMcpServer = (params: {
           if (params.holdToolCalls === true) {
             // Registered BEFORE the callback: it may end the turn (and
             // release every held call) synchronously.
-            let reply: TCursorToolReply = () => undefined;
-            const hold = new Promise<TCursorToolAnswer>((resolve) => {
-              reply = (answer): void => {
-                held.delete(reply);
-                resolve(answer);
-              };
-              held.add(reply);
-              req.signal.addEventListener("abort", () => reply(CANCELLED), {
+            const hold = new Promise<void>((resolve) => {
+              held.add(resolve);
+              req.signal.addEventListener("abort", () => resolve(), {
                 once: true,
               });
             });
-            params.onToolCall(p.name, p.arguments ?? {}, reply);
-            const answer = await hold;
+            params.onToolCall(p.name, p.arguments ?? {});
+            await hold;
             return rpcResult(id, {
-              content: [{ type: "text", text: answer.text }],
-              isError: answer.isError,
+              content: [{ type: "text", text: "Cancelled." }],
+              isError: true,
             });
           }
           params.onToolCall(p.name, p.arguments ?? {});
