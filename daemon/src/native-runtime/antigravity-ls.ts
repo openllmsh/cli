@@ -288,6 +288,12 @@ export const sendAgyLanguageServerTurn = async (params: {
   readonly model: string;
   readonly text: string;
   readonly timeoutMs: number;
+  /** Steps the session already had (they're skipped when reading this
+   *  turn's: a long session's history, big tool results included, is never
+   *  fetched again). */
+  readonly stepOffset: number;
+  /** Told the session's step count after the turn, for the next offset. */
+  readonly onSteps?: (count: number) => void;
 }): Promise<unknown> => {
   const { ls, sessionId } = params;
   const signal = AbortSignal.timeout(params.timeoutMs);
@@ -326,12 +332,15 @@ export const sendAgyLanguageServerTurn = async (params: {
   try {
     const stepsRes = await call(ls, "GetCascadeTrajectorySteps", {
       cascadeId: sessionId,
+      stepOffset: params.stepOffset,
     });
     if (!stepsRes.ok) return { stopReason: "end_turn" };
     const body = (await stepsRes.json()) as {
       readonly steps?: ReadonlyArray<TStep>;
     };
-    return agyLanguageServerOutcome(body.steps ?? []);
+    const steps = body.steps ?? [];
+    params.onSteps?.(params.stepOffset + steps.length);
+    return agyLanguageServerOutcome(steps);
   } catch {
     return { stopReason: "end_turn" };
   }

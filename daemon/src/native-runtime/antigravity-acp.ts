@@ -635,6 +635,15 @@ type TConversation = {
   /** The agy model id the session was pinned to (language-server sends name
    *  it); null until a turn pinned it. */
   modelId: string | null;
+  /** The language server found for the session on `agent`, and how many
+   *  steps the session holds: reused while the same process serves it. */
+  ls: {
+    readonly agent: TWarmAgent;
+    readonly server: NonNullable<
+      Awaited<ReturnType<typeof resolveAgyLanguageServer>>
+    >;
+    steps: number;
+  } | null;
   /** Process identity the session was opened on (argv + env + epoch). */
   readonly warmKey: string;
   readonly home: string;
@@ -1905,6 +1914,7 @@ export const runAntigravityNative = async (
           settled: null,
           parked: null,
           modelId: null,
+          ls: null,
           lastUsed: Date.now(),
         };
         trackConversation(conv);
@@ -1928,6 +1938,7 @@ export const runAntigravityNative = async (
         settled: null,
         parked: null,
         modelId: null,
+        ls: null,
         lastUsed: Date.now(),
       };
       trackConversation(conv);
@@ -2008,18 +2019,32 @@ export const runAntigravityNative = async (
   // tool results (`antigravity-ls.ts`); anything it can't take, or a send
   // that never reached a turn, is a `session/prompt` as before.
   const lsModel = pinnedModel ?? conv?.modelId ?? null;
+  // Found once per session and process: a continued turn skips the log scan
+  // and the model lookup.
+  const cachedLs =
+    conv?.ls != null && conv.ls.agent === owned && pinnedModel === null
+      ? conv.ls
+      : null;
   const viaLs =
     adoptPark === null &&
     promptImages.length === 0 &&
     lsModel !== null &&
     (params.lsSend ?? antigravityLsSendEnabled())
-      ? await resolveAgyLanguageServer({
+      ? (cachedLs?.server ??
+        (await resolveAgyLanguageServer({
           home,
           sessionId,
           sinceMs: owned.startedAt - 5_000,
           modelId: lsModel,
-        })
+        })))
       : null;
+  const lsState =
+    viaLs === null
+      ? null
+      : cachedLs !== null
+        ? cachedLs
+        : { agent: owned, server: viaLs, steps: 0 };
+  if (conv !== null && lsState !== null) conv.ls = lsState;
   if (params.signal.aborted || cleaned) {
     return failSetup(new DOMException("client aborted", "AbortError"));
   }
@@ -2058,6 +2083,10 @@ export const runAntigravityNative = async (
             model: viaLs.model,
             text: promptText,
             timeoutMs: turnTimeoutMs,
+            stepOffset: lsState?.steps ?? 0,
+            onSteps: (count) => {
+              if (lsState !== null) lsState.steps = count;
+            },
           }).catch((error: unknown) => {
             // Nothing ran (and nothing streamed): the same turn as a prompt.
             if (
