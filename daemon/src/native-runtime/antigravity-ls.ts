@@ -31,7 +31,15 @@
  * doesn't list) means the caller sends `session/prompt` instead.
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 
 /** Kill switch: `OPENLLM_AGY_LS_SEND=0` sends every turn as `session/prompt`. */
@@ -49,6 +57,8 @@ const SERVICE = "exa.language_server_pb.LanguageServerService";
  *  allocations). */
 const LS_MAX_TOKENS = 1_000_000;
 const LS_MAX_OUTPUT_BYTES = 8_000_000;
+/** The model lookup is local and answers in milliseconds. */
+const LS_LOOKUP_TIMEOUT_MS = 3_000;
 
 /** The per-message config: both result limits lifted, and the model. */
 export const antigravityLsConfig = (
@@ -96,12 +106,24 @@ const call = async (
 const escapeRegExp = (s: string): string =>
   s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Read at most the head of a log: the port line is among the first. */
-const readHead = (path: string, bytes = 64 * 1024): string => {
+/**
+ * Read at most the head of a log, checked and read through one descriptor:
+ * a regular file (never blocks on a FIFO) written at or after `sinceMs`.
+ * "" otherwise.
+ */
+const readHead = (path: string, sinceMs: number, bytes = 64 * 1024): string => {
+  let fd: number | undefined;
   try {
-    return readFileSync(path, "utf8").slice(0, bytes);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.mtimeMs < sinceMs) return "";
+    const buf = Buffer.alloc(Math.min(bytes, st.size));
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, n).toString("utf8");
   } catch {
     return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 };
 
@@ -122,6 +144,7 @@ export const agyLanguageServerPort = (
   } catch {
     return null;
   }
+  // Newest first (a hint only: each log is re-checked when read).
   const mtime = (name: string): number => {
     try {
       return statSync(join(dir, name)).mtimeMs;
@@ -139,7 +162,7 @@ export const agyLanguageServerPort = (
     "g",
   );
   for (const { n } of fronts) {
-    const text = readHead(join(dir, n), 4 * 1024 * 1024);
+    const text = readHead(join(dir, n), sinceMs, 4 * 1024 * 1024);
     const worker = [...text.matchAll(served)].at(-1)?.[1];
     if (worker === undefined) continue;
     const pid = text.match(
@@ -150,7 +173,7 @@ export const agyLanguageServerPort = (
       (w) => w.startsWith("acp-worker-") && w.endsWith(`-${pid}.log`),
     );
     if (log === undefined) return null;
-    const port = readHead(join(dir, log)).match(
+    const port = readHead(join(dir, log), sinceMs).match(
       /listening on random port at (\d+) for HTTP$/m,
     )?.[1];
     return port === undefined ? null : Number(port);
@@ -164,7 +187,13 @@ export const agyLanguageServerModel = async (
   ls: TAgyLanguageServer,
   modelId: string,
 ): Promise<string | null> => {
-  const res = await call(ls, "GetCascadeModelConfigData", {});
+  // A server that accepts but never answers must not hold up the turn.
+  const res = await call(
+    ls,
+    "GetCascadeModelConfigData",
+    {},
+    AbortSignal.timeout(LS_LOOKUP_TIMEOUT_MS),
+  );
   if (!res.ok) return null;
   const body = (await res.json()) as {
     readonly clientModelConfigs?: ReadonlyArray<{
@@ -312,9 +341,16 @@ export const sendAgyLanguageServerTurn = async (params: {
     );
   } catch (error) {
     if (signal.aborted) throw new Error("antigravity turn timed out");
-    throw new AgyLanguageServerUnsent(
-      error instanceof Error ? error.message : String(error),
-    );
+    const message = error instanceof Error ? error.message : String(error);
+    // Only a refused connection provably never reached agy. A connection
+    // dropped later may have started the turn: resending it could run it
+    // twice, so that is a failed turn.
+    if (
+      (error as { readonly code?: unknown } | null)?.code === "ECONNREFUSED"
+    ) {
+      throw new AgyLanguageServerUnsent(message);
+    }
+    throw new Error(`antigravity language server send failed: ${message}`);
   }
   if (!res.ok) {
     // Connect errors are JSON `{code, message}`; only the code is kept.

@@ -1893,7 +1893,20 @@ export const runAntigravityNative = async (
     if ((params.tools?.length ?? 0) > 0 && conv?.mcp == null) {
       const server = startCursorMcpServer({
         tools: params.tools ?? [],
-        onToolCall: (name, args, reply) => handler.current?.(name, args, reply),
+        onToolCall: (name, args, reply) => {
+          const live = handler.current;
+          // A call that arrives after its turn handed its calls off (a
+          // late parallel sibling) has no one to answer it: never leave it
+          // held until agy's own deadline.
+          if (live === null) {
+            reply?.({
+              text: "This tool call arrived after the turn's tool calls were handed off; it was not run.",
+              isError: true,
+            });
+            return;
+          }
+          live(name, args, reply);
+        },
         // A persistent session must never record a fake tool success.
         holdToolCalls: cv !== undefined,
         advertise: advertiseAntigravityTool,
@@ -2094,6 +2107,8 @@ export const runAntigravityNative = async (
               !turn.sawOutput() &&
               !ended
             ) {
+              // The cached server failed: find it again next turn.
+              if (conv !== null && conv.ls === lsState) conv.ls = null;
               logWarn(
                 "antigravity-acp",
                 safeDiagnosticMessage`Antigravity language-server send failed; sent as a prompt.`,

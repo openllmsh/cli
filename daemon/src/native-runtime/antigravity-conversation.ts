@@ -187,17 +187,30 @@ export const antigravityConversationPlan = (
   const lateSystem = afterAssistant.some((m) => m.role === "system");
   const deltaMessages = afterAssistant.filter((m) => m.role !== "system");
   const delta = cursorRequestOf({ ...canonical, messages: deltaMessages });
-  const toolResults: TAntigravityToolResult[] = [];
+  // Results in the order of the calls they answer (held calls are answered
+  // by position), whatever order the client sent them in.
+  const answered = messages[lastAssistant];
+  const callOrder =
+    answered?.role === "assistant"
+      ? (answered.tool_calls ?? []).map((c) => c.id)
+      : [];
+  const rank = (id: string | undefined): number => {
+    const i = id === undefined ? -1 : callOrder.indexOf(id);
+    return i < 0 ? callOrder.length : i;
+  };
+  const ranked: Array<{ rank: number; result: TAntigravityToolResult }> = [];
   const otherTexts: string[] = [];
   for (const m of deltaMessages) {
     const text = textOf(m.content);
     if (m.role === "tool") {
       const failed = unmarkToolError(text);
-      toolResults.push(
-        failed !== null
-          ? { text: failed, isError: true }
-          : { text, isError: false },
-      );
+      ranked.push({
+        rank: rank(m.tool_call_id),
+        result:
+          failed !== null
+            ? { text: failed, isError: true }
+            : { text, isError: false },
+      });
     } else if (text.length > 0) {
       otherTexts.push(text);
     }
@@ -206,6 +219,9 @@ export const antigravityConversationPlan = (
   // next assistant turn starts, so it holds no new request of its own (a
   // client's reminders ride the tool-result turn as their own user message).
   // Images have no place in a tool result.
+  const toolResults = ranked
+    .sort((a, b) => a.rank - b.rank)
+    .map((r) => r.result);
   const onlyToolResults = toolResults.length > 0 && delta.images.length === 0;
   return {
     continueKey:
