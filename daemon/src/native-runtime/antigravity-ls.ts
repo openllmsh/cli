@@ -70,6 +70,12 @@ export const antigravityLsConfig = (
   },
   plannerConfig: {
     requestedModel: { model: modelEnum },
+    // No agy built-in tools (write_file, run_command, …): the caller's tools
+    // are the only ones. ACP's `enabledTools: []` is ignored by `agy acp`, so
+    // without this the model reaches for agy's own file edit (which the turn
+    // must then stop) instead of the client's Write. MCP tools are
+    // unaffected (measured live: built-in edit gone, MCP call intact).
+    declarativeMixinConfig: { tools: [] },
     toolConfig: {
       mcp: { maxOutputBytes: LS_MAX_OUTPUT_BYTES },
       toolOutput: { maxOutputBytes: LS_MAX_OUTPUT_BYTES },
