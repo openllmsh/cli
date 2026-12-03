@@ -20,12 +20,14 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { TCursorTool } from "./cursor-request";
+import type { TCursorImage, TCursorTool } from "./cursor-request";
 
 /** What a held `tools/call` is answered with. */
 export type TCursorToolAnswer = {
   readonly text: string;
   readonly isError: boolean;
+  /** Images the tool returned (a screenshot), as MCP image content. */
+  readonly images?: ReadonlyArray<TCursorImage>;
 };
 
 /** Answers one held call (first answer wins; later ones are ignored). */
@@ -176,7 +178,14 @@ export const startCursorMcpServer = (params: {
             params.onToolCall(p.name, p.arguments ?? {}, reply);
             const answer = await hold;
             return rpcResult(id, {
-              content: [{ type: "text", text: answer.text }],
+              content: [
+                { type: "text", text: answer.text },
+                ...(answer.images ?? []).map((image) => ({
+                  type: "image",
+                  data: image.data,
+                  mimeType: image.mimeType,
+                })),
+              ],
               isError: answer.isError,
             });
           }
