@@ -71,10 +71,7 @@ import {
 import type { TAgyLogin } from "./antigravity-cli-login";
 import { startAgyLogin } from "./antigravity-cli-login";
 import { ANTIGRAVITY_PLANS_URL } from "./antigravity-usage";
-import {
-  agyVerificationRequired,
-  noteAgyVerification,
-} from "./antigravity-verification";
+import { agyVerificationRequired } from "./antigravity-verification";
 import { loginWiring } from "./delegate-shared";
 import { detailedFromCliList, listWithReason } from "./fetch-model-list";
 import { ensureNoBrowserShimDir } from "./headless-login";
@@ -427,8 +424,9 @@ const connect = (): Promise<TConnectResult> =>
         emitLoginStarted(flow);
         const standing = await readAgyEligibility(agyDeps(agyBin));
         if (standing.kind !== "verify" || wiring.slot.wasCancelled()) {
-          // Through (or nothing to tell): the account stands as it is.
-          if (standing.kind !== "verify") noteAgyVerification(false);
+          // Through (or nothing to tell): the account stands as it is. The
+          // check itself clears the hold, and only when agy got through: an
+          // unknown answer leaves a held account held.
           if (!wiring.slot.wasCancelled()) {
             finalizeLoginTerminal({
               flow,
