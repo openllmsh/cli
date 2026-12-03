@@ -269,6 +269,9 @@ type TStep = {
  * the turn's model calls; agy's `inputTokens` includes cache reads, the ACP
  * shape excludes them.
  */
+/** agy's step type for an MCP tool call (caller tools are its only tools). */
+const MCP_TOOL_STEP = "CORTEX_STEP_TYPE_GENERIC";
+
 export const agyLanguageServerOutcome = (
   steps: ReadonlyArray<TStep>,
 ): {
@@ -283,10 +286,17 @@ export const agyLanguageServerOutcome = (
   const cancelled = turn.some(
     (s) => s.status === "CORTEX_STEP_STATUS_CANCELED",
   );
+  // A parked turn spans tool rounds, each already reported when its calls
+  // were handed off: only the model calls after the last tool step (the
+  // round this request answers) are this request's usage.
+  let round = 0;
+  turn.forEach((s, i) => {
+    if (s.type === MCP_TOOL_STEP) round = i + 1;
+  });
   let input = 0;
   let cached = 0;
   let output = 0;
-  for (const s of turn) {
+  for (const s of turn.slice(round)) {
     const u = s.metadata?.modelUsage;
     if (u === undefined) continue;
     input += count(u.inputTokens);
@@ -345,9 +355,9 @@ export const sendAgyLanguageServerTurn = async (params: {
     // Only a refused connection provably never reached agy. A connection
     // dropped later may have started the turn: resending it could run it
     // twice, so that is a failed turn.
-    if (
-      (error as { readonly code?: unknown } | null)?.code === "ECONNREFUSED"
-    ) {
+    // Node's code, and Bun's name for the same refusal.
+    const code = (error as { readonly code?: unknown } | null)?.code;
+    if (code === "ECONNREFUSED" || code === "ConnectionRefused") {
       throw new AgyLanguageServerUnsent(message);
     }
     throw new Error(`antigravity language server send failed: ${message}`);

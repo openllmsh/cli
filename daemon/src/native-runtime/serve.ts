@@ -41,7 +41,10 @@ import {
 } from "../client-encode";
 import { lookupCatalogEntry, planSigningKey } from "../config";
 import { errorJson } from "../cors";
-import { noteAgyVerification } from "../delegation/antigravity-verification";
+import {
+  beginAgyVerificationRun,
+  noteAgyVerification,
+} from "../delegation/antigravity-verification";
 import { daemonApiKeyId } from "../env";
 import type { TExecutionIdentity } from "../execution-identity";
 import {
@@ -1809,6 +1812,7 @@ const serveAntigravityHop = async (
   const lease = await antigravityConversations.lease(
     plan.continueKey ?? `first:${crypto.randomUUID()}`,
   );
+  const verificationToken = beginAgyVerificationRun();
   const run = await runAntigravityNative({
     bin: agyBin,
     env,
@@ -1831,7 +1835,9 @@ const serveAntigravityHop = async (
     // Idempotent: a run that already settled the lease keeps its outcome.
     lease.abandon();
     // Google holding the account: the provider page offers Verify account.
-    if (run?.reason === AGY_VERIFICATION_REASON) noteAgyVerification(true);
+    if (run?.reason === AGY_VERIFICATION_REASON) {
+      noteAgyVerification(true, verificationToken);
+    }
     return run === null
       ? declinedOutcome("antigravity: agy ACP unavailable: setup failed")
       : declinedOutcome(

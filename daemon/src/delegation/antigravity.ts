@@ -71,7 +71,10 @@ import {
 import type { TAgyLogin } from "./antigravity-cli-login";
 import { startAgyLogin } from "./antigravity-cli-login";
 import { ANTIGRAVITY_PLANS_URL } from "./antigravity-usage";
-import { agyVerificationRequired } from "./antigravity-verification";
+import {
+  agyVerificationRequired,
+  resetAgyVerification,
+} from "./antigravity-verification";
 import { loginWiring } from "./delegate-shared";
 import { detailedFromCliList, listWithReason } from "./fetch-model-list";
 import { ensureNoBrowserShimDir } from "./headless-login";
@@ -427,6 +430,15 @@ const connect = (): Promise<TConnectResult> =>
           // Through (or nothing to tell): the account stands as it is. The
           // check itself clears the hold, and only when agy got through: an
           // unknown answer leaves a held account held.
+          // An account verified after an unfinished sign-in has no model
+          // list yet: take it now that agy gets through.
+          if (
+            standing.kind === "eligible" &&
+            !wiring.slot.wasCancelled() &&
+            readAgyModelsFile() === null
+          ) {
+            await captureAgyModels(agyBin);
+          }
           if (!wiring.slot.wasCancelled()) {
             finalizeLoginTerminal({
               flow,
@@ -474,6 +486,8 @@ const connect = (): Promise<TConnectResult> =>
       // it is marked unusable now — a daemon that stops between agy saving
       // the sign-in and the capture below never serves it to the new one.
       markAgyModelsStale();
+      // A new sign-in: the old account's verification hold is not its own.
+      resetAgyVerification();
       // `agy` would open a Google tab on this machine's default browser at
       // once — often the wrong Google account. The dialog offers the link
       // (open or copy) instead, so the user picks the browser.
@@ -756,6 +770,7 @@ export const antigravityDelegate: TProviderDelegate = {
     // listed.
     disposeAccountRuntimes();
     noteAuthStoreIdentityChange(PROVIDER);
+    resetAgyVerification();
     // Invalid for readers first: a cache that can't be deleted still never
     // lists the signed-out account's models.
     const marked = markAgyModelsStale();

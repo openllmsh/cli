@@ -34,7 +34,10 @@ import {
   antigravityQuotaSnapshot,
   summaryQuota,
 } from "./antigravity-usage";
-import { noteAgyVerification } from "./antigravity-verification";
+import {
+  beginAgyVerificationRun,
+  noteAgyVerification,
+} from "./antigravity-verification";
 import type { TStoreRead } from "./util";
 import {
   ensureKeychainReady,
@@ -306,14 +309,15 @@ export type TAgyEligibility =
 export const readAgyEligibility = async (
   deps: TAgyCliDeps,
 ): Promise<TAgyEligibility> => {
+  const token = beginAgyVerificationRun();
   const out = await runAgy(deps, ["-p", "/usage", "--output-format", "json"]);
   if (out.kind === "ok") {
-    noteAgyVerification(false);
+    noteAgyVerification(false, token);
     return { kind: "eligible", stdout: out.stdout };
   }
   const url = agyVerifyUrlOf(out.stdout ?? "");
   if (url === null) return { kind: "unknown" };
-  noteAgyVerification(true);
+  noteAgyVerification(true, token);
   return { kind: "verify", url };
 };
 
@@ -367,9 +371,12 @@ export const agyModelRows = (stdout: string): ReadonlyArray<TAgyModelRow> =>
 export const readAgyModels = async (
   deps: TAgyCliDeps,
 ): Promise<ReadonlyArray<TAgyModelRow> | null> => {
+  const token = beginAgyVerificationRun();
   const out = await runAgy(deps, ["models"]);
   if (out.kind !== "ok") {
-    if (agyVerifyUrlOf(out.stdout ?? "") !== null) noteAgyVerification(true);
+    if (agyVerifyUrlOf(out.stdout ?? "") !== null) {
+      noteAgyVerification(true, token);
+    }
     return null;
   }
   const rows = agyModelRows(out.stdout);
