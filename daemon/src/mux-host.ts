@@ -502,7 +502,7 @@ const opening = new Map<
   string,
   {
     resolve: (channel: TMuxChannel | null) => void;
-    readonly timer: ReturnType<typeof setTimeout>;
+    timer: ReturnType<typeof setTimeout>;
     readonly channelId: string;
     readonly relayKeyId: string;
     readonly teamGrant?: string;
@@ -513,6 +513,7 @@ export const MUX_CHANNEL_IDLE_TTL_MS = PEER_LINK_DEFAULTS.idleTtlMs;
 const MUX_CHANNEL_REAPER_INTERVAL_MS = 10_000;
 const DEMUX_WARNING_THROTTLE_MS = 5_000;
 let muxAckTimeoutMs: number = MUX_ACK_TIMEOUT_MS;
+let muxAckGraceMs: number = PEER_LINK_DEFAULTS.muxAckGraceMs;
 // Overridable via configureMuxChannelIdleTtl; default matches the export.
 let muxChannelIdleTtlMs: number = MUX_CHANNEL_IDLE_TTL_MS;
 let channelReaper: ReturnType<typeof setInterval> | null = null;
@@ -586,6 +587,11 @@ export const configureMuxChannelIdleTtl = (ttlMs: number | null): void => {
 /** Configure channel-ack timeout; `null` restores the default. */
 export const configureMuxAckTimeout = (timeoutMs: number | null): void => {
   muxAckTimeoutMs = timeoutMs ?? MUX_ACK_TIMEOUT_MS;
+};
+
+/** Configure the same-user ACK grace window; `null` restores the default. */
+export const configureMuxAckGrace = (graceMs: number | null): void => {
+  muxAckGraceMs = graceMs ?? PEER_LINK_DEFAULTS.muxAckGraceMs;
 };
 
 const readPositiveMsEnv = (name: string): number | null => {
@@ -723,10 +729,22 @@ export const muxChannelTo = async (
   }
   const channelId = crypto.randomUUID();
   return new Promise<TMuxChannel | null>((resolve) => {
-    const timer = setTimeout(
-      () => failOpen(lookupKey, "consumer_gone", "timeout"),
-      muxAckTimeoutMs,
-    );
+    // The relay is the always-available floor: a same-user ACK that misses
+    // its window keeps waiting one grace window on the same channel id (a
+    // busy peer, or this host just un-stalled) before the route counts as
+    // failed. Team opens keep their tighter cross-user budget.
+    const timer = setTimeout(() => {
+      const pending = opening.get(lookupKey);
+      if (pending === undefined) return;
+      if (options?.teamGrant !== undefined || muxAckGraceMs <= 0) {
+        failOpen(lookupKey, "consumer_gone", "timeout");
+        return;
+      }
+      pending.timer = setTimeout(
+        () => failOpen(lookupKey, "consumer_gone", "timeout"),
+        muxAckGraceMs,
+      );
+    }, muxAckTimeoutMs);
     opening.set(lookupKey, {
       resolve,
       timer,

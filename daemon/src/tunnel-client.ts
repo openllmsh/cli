@@ -27,6 +27,7 @@ import {
 import { fleetRequest } from "@openllmsh/sdk/tunnel/fleet";
 import {
   createPeerLink,
+  PEER_LINK_DEFAULTS,
   peerLinkFailureCache,
   peerLinkFailureReasonOf,
 } from "@openllmsh/sdk/tunnel/peer-link";
@@ -235,6 +236,13 @@ const tunnelToPeerLive: TTunnelToPeer = async (args) => {
       },
     },
     policy: {
+      // mux-host owns the ACK wait (window + same-channel grace); a shorter
+      // ladder budget would cache a timeout the relay was still serving.
+      openBudgetMs:
+        args.teamGrant === undefined
+          ? PEER_LINK_DEFAULTS.muxAckSameUserMs +
+            PEER_LINK_DEFAULTS.muxAckGraceMs
+          : PEER_LINK_DEFAULTS.muxAckSameUserMs,
       retrySafe: (error) =>
         !args.signal.aborted && preDispatchError(error) !== null,
       classifyFailure: (error) => {

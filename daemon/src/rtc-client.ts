@@ -45,7 +45,9 @@ import { logDebug, logWarn, safeDiagnosticMessage } from "./logger";
 const RTC_SIGNALING_TIMEOUT_MS = PEER_LINK_DEFAULTS.rtcSignalingMs;
 const RTC_ICE_TIMEOUT_MS = PEER_LINK_DEFAULTS.rtcIceMs;
 export const RTC_FAILURE_CACHE_MS = PEER_LINK_DEFAULTS.failureTtlMs;
-const RTC_DISCONNECT_GRACE_MS = 3_000;
+// Browsers allow ~5s of `disconnected` before `failed` (RFC 7675 consent
+// checks run every 5s); a shorter grace tore down links over a single blip.
+const RTC_DISCONNECT_GRACE_MS = 5_000;
 
 type TRtcClientSession = {
   readonly keyId: string;
@@ -246,13 +248,23 @@ export const createRtcClient = (): TRtcClient => {
     peerLinkFailureCache.set(
       scopeKeyOf(keyId, teamId),
       "rtc",
-      reason === "daemon_outdated" ? "daemon_outdated" : "transport",
+      reason === "daemon_outdated" || reason === "link_lost"
+        ? reason
+        : "transport",
     );
   };
 
-  /** Mark a failed live RTC path and prevent immediate re-offers for one minute. */
-  const markRtcFailure = (keyId: string, teamId?: string): void => {
-    cacheFailure(keyId, teamId);
+  /**
+   * Mark a failed RTC path and prevent immediate re-offers. A setup that never
+   * connected keeps the one-minute transport window; a live link that dropped
+   * (`link_lost`) backs off from a few seconds, doubling per repeat.
+   */
+  const markRtcFailure = (
+    keyId: string,
+    teamId?: string,
+    reason?: "link_lost",
+  ): void => {
+    cacheFailure(keyId, teamId, reason);
     const session = sessionsByKey.get(scopeKeyOf(keyId, teamId));
     if (session !== undefined) closeSession(session, "rtc_failure");
   };
@@ -280,7 +292,8 @@ export const createRtcClient = (): TRtcClient => {
       side: "consumer",
       maxPayloadBytes,
       onClose: () => {
-        if (!session.closed) markRtcFailure(session.keyId, session.teamId);
+        if (!session.closed)
+          markRtcFailure(session.keyId, session.teamId, "link_lost");
       },
     });
     clearTimers(session);
@@ -418,8 +431,10 @@ export const createRtcClient = (): TRtcClient => {
       pc.onconnectionstatechange = () => {
         if (session === null || session.closed) return;
         const connectionState = session.pc.connectionState;
+        // A drop after the mux mounted is a lost live link, not a failed setup.
+        const lost = session.mux !== null ? "link_lost" : undefined;
         if (connectionState === "failed" || connectionState === "closed") {
-          markRtcFailure(keyId, teamId);
+          markRtcFailure(keyId, teamId, lost);
           return;
         }
         if (connectionState === "disconnected") {
@@ -431,7 +446,7 @@ export const createRtcClient = (): TRtcClient => {
               !disconnectedSession.closed &&
               disconnectedSession.pc.connectionState === "disconnected"
             ) {
-              markRtcFailure(keyId, teamId);
+              markRtcFailure(keyId, teamId, lost);
             }
           }, RTC_DISCONNECT_GRACE_MS);
           return;
