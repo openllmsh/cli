@@ -72,6 +72,7 @@ import type { TAgyLogin } from "./antigravity-cli-login";
 import { startAgyLogin } from "./antigravity-cli-login";
 import { ANTIGRAVITY_PLANS_URL } from "./antigravity-usage";
 import {
+  agySessionLost,
   agyVerificationRequired,
   resetAgyVerification,
 } from "./antigravity-verification";
@@ -189,9 +190,15 @@ const agyDeps = (bin: string): TAgyCliDeps => ({
 });
 
 /** Signed in through `agy` (metadata only). A leftover credential with no
- *  `agy` installed does not count. */
+ *  `agy` installed does not count, and neither does one `agy` itself said
+ *  no longer authenticates (Google ended or revoked the session). */
 const signedIn = async (): Promise<boolean> =>
-  resolveAntigravityCli() !== null && (await agyCliSignedIn(agyHome()));
+  resolveAntigravityCli() !== null &&
+  !agySessionLost() &&
+  (await agyCliSignedIn(agyHome()));
+
+const AGY_SESSION_ENDED =
+  "Google ended this Antigravity sign-in. Connect again to sign in.";
 
 /** `agy models` captured at sign-in, kept beside `agy`'s own state so the
  *  list survives a daemon restart without another `agy` launch. Not a token. */
@@ -383,6 +390,8 @@ const connect = (): Promise<TConnectResult> =>
         connected: async (): Promise<boolean> => {
           // Held for verification: Connect runs the verify step instead.
           if (agyVerificationRequired()) return false;
+          // The local sign-in no longer authenticates: Connect signs in anew.
+          if (agySessionLost()) return false;
           const yes = await agyCliSignedIn(agyHome());
           const agyBin = resolveAntigravityCli();
           if (yes && agyBin !== null && readAgyModelsFile() === null) {
@@ -428,6 +437,23 @@ const connect = (): Promise<TConnectResult> =>
       if (await signedIn()) {
         emitLoginStarted(flow);
         const standing = await readAgyEligibility(agyDeps(agyBin));
+        // agy says the sign-in is gone (status had not learned of it yet):
+        // nothing stands. The next Connect signs in afresh.
+        if (standing.kind === "signed_out" && !wiring.slot.wasCancelled()) {
+          finalizeLoginTerminal({
+            flow,
+            event: {
+              kind: "failed",
+              code: "cli_crash",
+              message: AGY_SESSION_ENDED,
+              retryable: true,
+            },
+            provider: PROVIDER,
+            clearPending: true,
+          });
+          wiring.slot.end(flow.flowId);
+          return { connected: false, detail: AGY_SESSION_ENDED };
+        }
         if (standing.kind !== "verify" || wiring.slot.wasCancelled()) {
           // Through (or nothing to tell): the account stands as it is. The
           // check itself clears the hold, and only when agy got through: an
@@ -475,6 +501,28 @@ const connect = (): Promise<TConnectResult> =>
           detail:
             "Google needs you to verify this account: open the link, finish verifying, and this updates on its own.",
         };
+      }
+      // A sign-in Google ended is still in agy's store, where the login
+      // screen (and the metadata check that settles it) would take it for a
+      // live one: clear it so this Connect is a real sign-in.
+      if (agySessionLost()) {
+        const removed = await removeAgySignIn(home).catch(
+          (error: unknown): boolean => {
+            logError("antigravity-connect", error);
+            return false;
+          },
+        );
+        if (!removed) {
+          const message =
+            "Couldn't clear the ended Google Antigravity sign-in. Try again.";
+          emitLoginFailed(flow, {
+            code: "spawn_denied",
+            message,
+            retryable: true,
+          });
+          wiring.slot.end(flow.flowId);
+          return { connected: false, detail: message };
+        }
       }
       let scratch: string;
       try {
@@ -712,9 +760,11 @@ export const antigravityDelegate: TProviderDelegate = {
             detail:
               pending !== null
                 ? pendingAuthDetail(pending)
-                : installed
-                  ? "Google Antigravity installed but not signed in"
-                  : "Google Antigravity (agy) not installed",
+                : installed && agySessionLost()
+                  ? "Google Antigravity sign-in ended or was revoked: sign in again"
+                  : installed
+                    ? "Google Antigravity installed but not signed in"
+                    : "Google Antigravity (agy) not installed",
           }),
     };
   },

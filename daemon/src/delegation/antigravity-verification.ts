@@ -11,12 +11,21 @@
  * put in status: Connect fetches a fresh one and shows it through the
  * sign-in prompt, which only the device that pressed it receives.
  *
+ * The same runs also learn when the sign-in itself is gone: Google ended or
+ * revoked the session while `agy`'s local sign-in (keychain item / token
+ * file) is still there, so the metadata check keeps saying "signed in". A run
+ * that agy answers with its own "authentication required" notes it here
+ * ({@link noteAgySignedOut}); status then reports the provider disconnected
+ * and Connect signs in afresh. A run that reaches Google clears it.
+ *
  * In memory only: after a restart the next agy run notes it again.
  */
 
 import { requestStatusPush } from "../auth-events";
 
 let held = false;
+/** agy says its sign-in no longer authenticates (ended / revoked remotely). */
+let lost = false;
 /** Run tokens: every agy run takes one before it starts. */
 let issued = 0;
 /** The newest run whose outcome was noted: an older one finishing later
@@ -38,8 +47,23 @@ export const beginAgyVerificationRun = (): number => {
 export const noteAgyVerification = (required: boolean, token: number): void => {
   if (token <= resetAt || token < lastNoted) return;
   lastNoted = token;
-  if (held === required) return;
+  // Either answer came from Google: the sign-in itself still authenticates.
+  if (held === required && !lost) return;
   held = required;
+  lost = false;
+  requestStatusPush();
+};
+
+/** agy refused the run that took `token` with "authentication required":
+ *  the local sign-in no longer authenticates. Stale runs are ignored, as in
+ *  {@link noteAgyVerification}. */
+export const noteAgySignedOut = (token: number): void => {
+  if (token <= resetAt || token < lastNoted) return;
+  lastNoted = token;
+  if (lost && !held) return;
+  // No session, so no verification to offer either.
+  lost = true;
+  held = false;
   requestStatusPush();
 };
 
@@ -48,9 +72,13 @@ export const noteAgyVerification = (required: boolean, token: number): void => {
 export const resetAgyVerification = (): void => {
   resetAt = beginAgyVerificationRun();
   lastNoted = resetAt;
-  if (!held) return;
+  if (!held && !lost) return;
   held = false;
+  lost = false;
   requestStatusPush();
 };
 
 export const agyVerificationRequired = (): boolean => held;
+
+/** The local sign-in is still there but agy says it no longer authenticates. */
+export const agySessionLost = (): boolean => lost;

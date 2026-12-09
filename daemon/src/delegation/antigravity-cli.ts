@@ -36,6 +36,7 @@ import {
 } from "./antigravity-usage";
 import {
   beginAgyVerificationRun,
+  noteAgySignedOut,
   noteAgyVerification,
 } from "./antigravity-verification";
 import type { TStoreRead } from "./util";
@@ -96,7 +97,27 @@ export type TAgyRun = (args: {
   readonly env: Record<string, string>;
   readonly cwd: string;
   readonly timeoutMs: number;
-}) => Promise<{ readonly code: number | null; readonly stdout: string }>;
+}) => Promise<{
+  readonly code: number | null;
+  readonly stdout: string;
+  /** agy asked for a sign-in instead of answering ({@link AGY_AUTH_REQUIRED_RE}). */
+  readonly authRequired?: boolean;
+}>;
+
+/**
+ * `agy`'s own words for "this sign-in does not authenticate". Print mode
+ * with a sign-in Google ended or revoked does not fail: it writes
+ * "Authentication required. Please visit the URL to log in" to stderr and
+ * waits (60 s and more) for an interactive sign-in nobody can give it, then
+ * answers `{"status":"ERROR","error":"authentication failed or timed out"}`
+ * (agy 1.5.24). Other commands refuse with "Error: authentication required.
+ * Run 'agy' to log in".
+ */
+export const AGY_AUTH_REQUIRED_RE =
+  /authentication required|authentication failed or timed out/i;
+
+/** How much of stderr's end is kept to match the marker across chunks. */
+const AGY_STDERR_TAIL_CHARS = 256;
 
 const defaultRun: TAgyRun = async (args) => {
   const proc = Bun.spawn([...args.argv], {
@@ -104,9 +125,42 @@ const defaultRun: TAgyRun = async (args) => {
     env: args.env,
     stdin: "ignore",
     stdout: "pipe",
-    // Native stderr is not a safe diagnostic channel (may carry secrets).
-    stderr: "ignore",
+    // Native stderr is not a safe diagnostic channel (may carry secrets, and
+    // here Google's sign-in link): it is only tested against the fixed
+    // sign-in marker below — never returned, stored or logged.
+    stderr: "pipe",
   });
+  let authRequired = false;
+  let noteAuthRequired: () => void = () => {};
+  const authSeen = new Promise<"auth">((resolve) => {
+    noteAuthRequired = (): void => {
+      authRequired = true;
+      // agy is waiting for a sign-in that cannot happen here: stop it now
+      // instead of holding the read until the deadline.
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      void stream.cancel().catch(() => {});
+      setTimeout(() => resolve("auth"), AGY_KILL_DRAIN_MS).unref?.();
+    };
+  });
+  // Drained to its end either way, so a chatty agy never blocks on the pipe.
+  void (async (): Promise<void> => {
+    const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
+    const decoder = new TextDecoder();
+    let tail = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      if (authRequired) continue;
+      tail = (tail + decoder.decode(value, { stream: true })).slice(
+        -AGY_STDERR_TAIL_CHARS,
+      );
+      if (AGY_AUTH_REQUIRED_RE.test(tail)) noteAuthRequired();
+    }
+  })().catch(() => {});
   // At the deadline: SIGKILL (agy can ignore SIGTERM), cancel the stdout
   // read, and stop waiting shortly after — a child it left behind may hold
   // the pipe open even after agy itself exits. The deadline stays armed
@@ -132,11 +186,19 @@ const defaultRun: TAgyRun = async (args) => {
     return { code: await proc.exited, stdout };
   })();
   try {
-    const result = await Promise.race([read, deadline]);
-    return result === "timeout" ? { code: null, stdout: "" } : result;
+    const result = await Promise.race([read, deadline, authSeen]);
+    if (authRequired) return { code: null, stdout: "", authRequired: true };
+    return result === "timeout" || result === "auth"
+      ? { code: null, stdout: "" }
+      : result;
   } catch {
-    // A read cancelled by the deadline: a timed-out command.
-    return { code: null, stdout: "" };
+    // A read cancelled by the deadline (a timed-out command) or by the
+    // sign-in marker.
+    return {
+      code: null,
+      stdout: "",
+      ...(authRequired ? { authRequired } : {}),
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -164,7 +226,26 @@ type TRunOutcome =
       readonly reason: string;
       /** What agy printed before failing (its error may say why). */
       readonly stdout?: string;
-    };
+    }
+  /** agy asked for a sign-in: the local one no longer authenticates. */
+  | { readonly kind: "signed_out" };
+
+/** agy's print-mode answer is its own "no sign-in" error. */
+const agyAuthRequiredOf = (stdout: string): boolean => {
+  try {
+    const parsed = JSON.parse(stdout) as {
+      readonly status?: unknown;
+      readonly error?: unknown;
+    } | null;
+    return (
+      parsed?.status === "ERROR" &&
+      typeof parsed.error === "string" &&
+      AGY_AUTH_REQUIRED_RE.test(parsed.error)
+    );
+  } catch {
+    return false;
+  }
+};
 
 const runAgy = async (
   deps: TAgyCliDeps,
@@ -196,8 +277,9 @@ const runAgy = async (
       cwd,
       timeoutMs: deps.timeoutMs ?? AGY_COMMAND_TIMEOUT_MS,
     });
-    return result.code === 0
-      ? { kind: "ok", stdout: result.stdout }
+    if (result.code === 0) return { kind: "ok", stdout: result.stdout };
+    return result.authRequired === true || agyAuthRequiredOf(result.stdout)
+      ? { kind: "signed_out" }
       : {
           kind: "unavailable",
           reason: `agy exited ${result.code ?? "?"}`,
@@ -298,6 +380,8 @@ export const agyVerifyUrlOf = (stdout: string): string | null => {
 export type TAgyEligibility =
   | { readonly kind: "eligible"; readonly stdout: string }
   | { readonly kind: "verify"; readonly url: string }
+  /** agy asked for a sign-in: Google ended or revoked the session. */
+  | { readonly kind: "signed_out" }
   | { readonly kind: "unknown" };
 
 /**
@@ -314,6 +398,10 @@ export const readAgyEligibility = async (
   if (out.kind === "ok") {
     noteAgyVerification(false, token);
     return { kind: "eligible", stdout: out.stdout };
+  }
+  if (out.kind === "signed_out") {
+    noteAgySignedOut(token);
+    return { kind: "signed_out" };
   }
   const url = agyVerifyUrlOf(out.stdout ?? "");
   if (url === null) return { kind: "unknown" };
@@ -333,6 +421,15 @@ export const readAgyUsage = async (
     return {
       kind: "unavailable",
       reason: AGY_VERIFY_USAGE_REASON,
+      link: ANTIGRAVITY_PLANS_URL,
+    };
+  }
+  // The wire code, so the row says to sign in again rather than "could not
+  // be refreshed"; status reports the provider disconnected.
+  if (standing.kind === "signed_out") {
+    return {
+      kind: "unavailable",
+      reason: "authorization_failed",
       link: ANTIGRAVITY_PLANS_URL,
     };
   }
@@ -373,6 +470,10 @@ export const readAgyModels = async (
 ): Promise<ReadonlyArray<TAgyModelRow> | null> => {
   const token = beginAgyVerificationRun();
   const out = await runAgy(deps, ["models"]);
+  if (out.kind === "signed_out") {
+    noteAgySignedOut(token);
+    return null;
+  }
   if (out.kind !== "ok") {
     if (agyVerifyUrlOf(out.stdout ?? "") !== null) {
       noteAgyVerification(true, token);
