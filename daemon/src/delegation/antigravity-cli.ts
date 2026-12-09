@@ -110,11 +110,18 @@ export type TAgyRun = (args: {
  * "Authentication required. Please visit the URL to log in" to stderr and
  * waits (60 s and more) for an interactive sign-in nobody can give it, then
  * answers `{"status":"ERROR","error":"authentication failed or timed out"}`
- * (agy 1.5.24). Other commands refuse with "Error: authentication required.
- * Run 'agy' to log in".
+ * (agy 1.5.24 – 1.5.27). Other commands refuse with "Error: authentication
+ * required. Run 'agy' to log in".
+ *
+ * Anchored to those whole sentences: the bare phrase can appear in anything
+ * else agy logs (an MCP server's own sign-in, say), which is not this.
  */
 export const AGY_AUTH_REQUIRED_RE =
-  /authentication required|authentication failed or timed out/i;
+  /Authentication required\. Please visit the URL to log in|Error: authentication required\. Run /;
+
+/** Print mode's `error` once its wait for a sign-in ran out. */
+const AGY_AUTH_ERROR_RE =
+  /^(?:authentication failed or timed out|authentication required\b)/i;
 
 /** How much of stderr's end is kept to match the marker across chunks. */
 const AGY_STDERR_TAIL_CHARS = 256;
@@ -187,10 +194,11 @@ const defaultRun: TAgyRun = async (args) => {
   })();
   try {
     const result = await Promise.race([read, deadline, authSeen]);
+    const finished = result === "timeout" || result === "auth" ? null : result;
+    // A run that finished successfully stands, whatever it logged on stderr.
+    if (finished?.code === 0) return finished;
     if (authRequired) return { code: null, stdout: "", authRequired: true };
-    return result === "timeout" || result === "auth"
-      ? { code: null, stdout: "" }
-      : result;
+    return finished ?? { code: null, stdout: "" };
   } catch {
     // A read cancelled by the deadline (a timed-out command) or by the
     // sign-in marker.
@@ -215,6 +223,9 @@ export type TAgyCliDeps = {
   readonly run?: TAgyRun;
   readonly wrapArgv?: (argv: string[]) => string[];
   readonly timeoutMs?: number;
+  /** Prepended to the child's PATH (the no-browser shims: an agy that asks
+   *  for a sign-in would otherwise open a tab on this machine). */
+  readonly pathPrefix?: string;
 };
 
 const AGY_COMMAND_TIMEOUT_MS = 30_000;
@@ -240,7 +251,7 @@ const agyAuthRequiredOf = (stdout: string): boolean => {
     return (
       parsed?.status === "ERROR" &&
       typeof parsed.error === "string" &&
-      AGY_AUTH_REQUIRED_RE.test(parsed.error)
+      AGY_AUTH_ERROR_RE.test(parsed.error.trim())
     );
   } catch {
     return false;
@@ -271,9 +282,13 @@ const runAgy = async (
     return { kind: "unavailable", reason: "scratch dir unavailable" };
   }
   try {
+    const env = antigravitySpawnEnv(deps.env);
+    if (deps.pathPrefix !== undefined) {
+      env.PATH = `${deps.pathPrefix}:${env.PATH ?? process.env.PATH ?? ""}`;
+    }
     const result = await (deps.run ?? defaultRun)({
       argv: wrap([deps.bin, ...args]),
-      env: antigravitySpawnEnv(deps.env),
+      env,
       cwd,
       timeoutMs: deps.timeoutMs ?? AGY_COMMAND_TIMEOUT_MS,
     });

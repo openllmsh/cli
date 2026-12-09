@@ -74,6 +74,7 @@ import { ANTIGRAVITY_PLANS_URL } from "./antigravity-usage";
 import {
   agySessionLost,
   agyVerificationRequired,
+  claimAgySessionRecheck,
   resetAgyVerification,
 } from "./antigravity-verification";
 import { loginWiring } from "./delegate-shared";
@@ -197,8 +198,14 @@ const signedIn = async (): Promise<boolean> =>
   !agySessionLost() &&
   (await agyCliSignedIn(agyHome()));
 
-const AGY_SESSION_ENDED =
-  "Google ended this Antigravity sign-in. Connect again to sign in.";
+/** {@link agyDeps} for a run that may find the sign-in gone: agy then starts
+ *  its own interactive sign-in, which must not open a tab on this machine. */
+const agyProbeDeps = async (bin: string): Promise<TAgyCliDeps> => {
+  const shimDir = await ensureNoBrowserShimDir();
+  return shimDir === null
+    ? agyDeps(bin)
+    : { ...agyDeps(bin), pathPrefix: shimDir };
+};
 
 /** `agy models` captured at sign-in, kept beside `agy`'s own state so the
  *  list survives a daemon restart without another `agy` launch. Not a token. */
@@ -432,29 +439,50 @@ const connect = (): Promise<TConnectResult> =>
         wiring.slot.end(flow.flowId);
         return { connected: false, detail: message };
       }
-      // Already signed in (Connect only gets here for a held account): no new
-      // sign-in, only Google's verification.
-      if (await signedIn()) {
+      // The sign-in is marked ended. Nothing is cleared on the mark alone:
+      // agy is asked once more, now, and only its own "sign in" answer lets
+      // this Connect replace the stored sign-in. An answer from Google clears
+      // the mark and the account stands; no answer changes nothing.
+      let started = false;
+      let endedConfirmed = false;
+      if (agySessionLost()) {
         emitLoginStarted(flow);
-        const standing = await readAgyEligibility(agyDeps(agyBin));
-        // agy says the sign-in is gone (status had not learned of it yet):
-        // nothing stands. The next Connect signs in afresh.
-        if (standing.kind === "signed_out" && !wiring.slot.wasCancelled()) {
+        started = true;
+        const standing = await readAgyEligibility(await agyProbeDeps(agyBin));
+        if (wiring.slot.wasCancelled()) {
+          wiring.slot.end(flow.flowId);
+          return { connected: false, detail: "sign-in cancelled" };
+        }
+        if (standing.kind === "unknown") {
+          const message =
+            "Couldn't check the Google Antigravity sign-in. Try again.";
           finalizeLoginTerminal({
             flow,
             event: {
               kind: "failed",
-              code: "cli_crash",
-              message: AGY_SESSION_ENDED,
+              code: "prompt_timeout",
+              message,
               retryable: true,
             },
             provider: PROVIDER,
             clearPending: true,
           });
           wiring.slot.end(flow.flowId);
-          return { connected: false, detail: AGY_SESSION_ENDED };
+          return { connected: false, detail: message };
         }
-        if (standing.kind !== "verify" || wiring.slot.wasCancelled()) {
+        endedConfirmed = standing.kind === "signed_out";
+      }
+      // Already signed in (Connect only gets here for a held account): no new
+      // sign-in, only Google's verification.
+      if (!endedConfirmed && (await signedIn())) {
+        if (!started) emitLoginStarted(flow);
+        started = true;
+        const standing = await readAgyEligibility(await agyProbeDeps(agyBin));
+        // agy says the sign-in is gone (status had not learned of it yet):
+        // this Connect signs in afresh, below.
+        if (standing.kind === "signed_out" && !wiring.slot.wasCancelled()) {
+          endedConfirmed = true;
+        } else if (standing.kind !== "verify" || wiring.slot.wasCancelled()) {
           // Through (or nothing to tell): the account stands as it is. The
           // check itself clears the hold, and only when agy got through: an
           // unknown answer leaves a held account held.
@@ -477,35 +505,36 @@ const connect = (): Promise<TConnectResult> =>
           }
           wiring.slot.end(flow.flowId);
           return { connected: true, detail: wiring.connectedDetail };
+        } else {
+          void awaitAgyVerification(flow, agyBin, standing)
+            .then(async (outcome): Promise<void> => {
+              if (outcome !== "eligible") {
+                finishUnverified(flow, outcome);
+                return;
+              }
+              if (readAgyModelsFile() === null) await captureAgyModels(agyBin);
+              if (wiring.slot.wasCancelled()) return;
+              finalizeLoginTerminal({
+                flow,
+                event: { kind: "succeeded" },
+                provider: PROVIDER,
+                clearPending: true,
+              });
+            })
+            .catch((error: unknown) => logError("antigravity-connect", error))
+            .finally(() => wiring.slot.end(flow.flowId));
+          return {
+            connected: false,
+            pending: true,
+            detail:
+              "Google needs you to verify this account: open the link, finish verifying, and this updates on its own.",
+          };
         }
-        void awaitAgyVerification(flow, agyBin, standing)
-          .then(async (outcome): Promise<void> => {
-            if (outcome !== "eligible") {
-              finishUnverified(flow, outcome);
-              return;
-            }
-            if (readAgyModelsFile() === null) await captureAgyModels(agyBin);
-            if (wiring.slot.wasCancelled()) return;
-            finalizeLoginTerminal({
-              flow,
-              event: { kind: "succeeded" },
-              provider: PROVIDER,
-              clearPending: true,
-            });
-          })
-          .catch((error: unknown) => logError("antigravity-connect", error))
-          .finally(() => wiring.slot.end(flow.flowId));
-        return {
-          connected: false,
-          pending: true,
-          detail:
-            "Google needs you to verify this account: open the link, finish verifying, and this updates on its own.",
-        };
       }
       // A sign-in Google ended is still in agy's store, where the login
       // screen (and the metadata check that settles it) would take it for a
       // live one: clear it so this Connect is a real sign-in.
-      if (agySessionLost()) {
+      if (endedConfirmed) {
         const removed = await removeAgySignIn(home).catch(
           (error: unknown): boolean => {
             logError("antigravity-connect", error);
@@ -571,7 +600,7 @@ const connect = (): Promise<TConnectResult> =>
         return { connected: false, detail: "sign-in cancelled" };
       }
       activeAgyLogin.set(login);
-      emitLoginStarted(flow);
+      if (!started) emitLoginStarted(flow);
 
       // Settle the attempt when the screen finishes, whichever way.
       const settled = login.done.then(async (outcome): Promise<boolean> => {
@@ -713,6 +742,15 @@ export const antigravityDelegate: TProviderDelegate = {
     const { installed, version } = await installState();
     const connected = installed && (await signedIn());
     const signingIn = wiring.slot.inFlight();
+    // A provider marked "sign-in ended" is no longer read for usage, so
+    // nothing else would ever ask agy again: one check per recheck window
+    // lets a sign-in that works again (or a wrong mark) clear itself.
+    const recheckBin = signingIn ? null : resolveAntigravityCli();
+    if (recheckBin !== null && claimAgySessionRecheck()) {
+      void agyProbeDeps(recheckBin)
+        .then(readAgyEligibility)
+        .catch((error: unknown) => logError("antigravity-status", error));
+    }
     if (connected && !signingIn) clearPendingAuth(PROVIDER);
     const pending = connected && !signingIn ? null : getPendingAuth(PROVIDER);
     return {
@@ -792,7 +830,7 @@ export const antigravityDelegate: TProviderDelegate = {
   usage: async (): Promise<TProviderUsageSnapshot> => {
     const agyBin = resolveAntigravityCli();
     if (agyBin !== null && (await agyCliSignedIn(agyHome()))) {
-      return readAgyUsage(agyDeps(agyBin));
+      return readAgyUsage(await agyProbeDeps(agyBin));
     }
     return {
       kind: "unavailable",
