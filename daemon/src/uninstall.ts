@@ -384,8 +384,8 @@ export const runUninstall = async (args: readonly string[]): Promise<never> => {
       : "  ✓ PATH symlink (none owned by us)\n",
   );
 
-  // 4. Deliver queued cap-hold records first (bounded). Whatever stays
-  //    undelivered is charged in full by the cloud's hold sweep.
+  // 4. Deliver queued hold and team-hop records first (bounded). A hold that
+  //    stays undelivered is charged in full by the cloud's hold sweep.
   if (pendingHoldRecords() > 0) {
     await drainHoldOutbox(postRecord).catch(() => undefined);
     const left = pendingHoldRecords();

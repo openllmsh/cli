@@ -49,7 +49,7 @@ import {
 import { Option, Schema } from "effect";
 import { clientFieldsForRecord } from "./client-request-context";
 import { daemonEnv, deviceId } from "./env";
-import { enqueueHoldRecord } from "./hold-outbox";
+import { enqueueHoldRecord, outboxKeyOf } from "./hold-outbox";
 import {
   clearIdentityConflictRecord,
   hasIdentityConflict,
@@ -682,8 +682,9 @@ export const publishIdentity = async (
  * Record one `public.requests` row for a subscription hop the daemon ran
  * locally. Best-effort: a recording failure must never fail the user's
  * request (the bytes already streamed back), so callers fire-and-forget.
- * A row carrying `hold_nonce` finalizes a cap hold and goes through the
- * durable {@link enqueueHoldRecord} outbox instead.
+ * A row the cloud must not miss (a hold settlement or a team hop,
+ * {@link outboxKeyOf}) goes through the durable {@link enqueueHoldRecord}
+ * outbox instead, which retries it until the cloud accepts it.
  */
 export const recordRequest = async (
   inputRow: TDaemonRecordRequest,
@@ -699,13 +700,12 @@ export const recordRequest = async (
       ? requestingKeyFieldsForRecord()
       : {}),
   };
-  if (row.hold_nonce !== undefined) {
+  if (outboxKeyOf(row) !== null) {
     await enqueueHoldRecord(row, origin ?? null, postRecord);
     return;
   }
   try {
-    const response = await postRecord(row, origin ?? null);
-    if (response.status === 409) clearPlanCache();
+    await postRecord(row, origin ?? null);
   } catch {
     // swallow — usage recording is non-critical telemetry
   }
@@ -730,15 +730,20 @@ export const signVideoJobId = async (
 };
 
 /** POST one usage record. Throws on transport failure. */
-export const postRecord = (
+export const postRecord = async (
   row: TDaemonRecordRequest,
   origin: string | null,
-): Promise<Response> =>
-  cloudFetch(cloudUrl("/api/daemon/requests", origin), {
+): Promise<Response> => {
+  const response = await cloudFetch(cloudUrl("/api/daemon/requests", origin), {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify(row),
   });
+  // The cloud wants a cap reservation this daemon's plan didn't ask for: the
+  // cached plan is stale, whichever path (direct or outbox) posted the record.
+  if (response.status === 409) clearPlanCache();
+  return response;
+};
 
 /**
  * A transient cloud failure worth one retry within the two-attempt budget:

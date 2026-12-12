@@ -1,4 +1,8 @@
-/** Durable, nonce-idempotent delivery of cap-hold settlement records. */
+/**
+ * Durable, keyed delivery of the usage records the cloud must not miss:
+ * cap-hold settlements, and team hops, whose report also writes the
+ * consumer's row and is answered 503 until it can (`outboxKeyOf`).
+ */
 
 import {
   closeSync,
@@ -31,6 +35,20 @@ export type THoldRecordSender = (
 ) => Promise<Response>;
 
 const FINAL_STATUSES = new Set([400, 403, 404, 409]);
+
+/**
+ * The key a record is delivered and de-duplicated under, or null when it is
+ * posted once, best-effort. A hold settlement keys on its hold nonce. A team
+ * hop (it carries `team_grant`) keys on its idempotency key, so a 503 from a
+ * cloud that could not write the consumer's row yet is retried, not lost.
+ */
+export const outboxKeyOf = (row: TDaemonRecordRequest): string | null => {
+  if (row.hold_nonce !== undefined) return row.hold_nonce;
+  if (row.team_grant === undefined || row.idempotency_key == null) return null;
+  return `record:${row.idempotency_key}`;
+};
+
+const entryKey = (entry: TEntry): string => outboxKeyOf(entry.row) ?? "";
 /**
  * One journal per daemon mode. Dev and prod share `stateDir` but bind
  * different ports and talk to different cloud origins, so each needs its own
@@ -267,7 +285,8 @@ const syncWrite = async (
 const validTail = (tail: string): boolean => {
   try {
     const value: unknown = JSON.parse(tail);
-    return typeof (value as TEntry | null)?.row?.hold_nonce === "string";
+    const row = (value as TEntry | null)?.row;
+    return row != null && outboxKeyOf(row) !== null;
   } catch {
     return false;
   }
@@ -384,7 +403,8 @@ const parseEntries = (text: string): TEntry[] => {
     if (!line.trim()) continue;
     try {
       const value = JSON.parse(line) as TEntry;
-      if (typeof value?.row?.hold_nonce === "string") entries.push(value);
+      if (value?.row != null && outboxKeyOf(value.row) !== null)
+        entries.push(value);
     } catch {
       console.error("hold outbox: invalid record in journal");
     }
@@ -464,9 +484,8 @@ export const flushHoldOutbox = (): Promise<void> => {
     }
     const memory = volatile.get(path);
     const entries = new Map<string, TEntry>();
-    for (const entry of disk ?? [])
-      entries.set(entry.row.hold_nonce ?? "", entry);
-    for (const [nonce, entry] of memory ?? []) entries.set(nonce, entry);
+    for (const entry of disk ?? []) entries.set(entryKey(entry), entry);
+    for (const [key, entry] of memory ?? []) entries.set(key, entry);
     const snapshot = [...entries.values()];
     const done = new Set<string>();
     const send = sender;
@@ -479,8 +498,7 @@ export const flushHoldOutbox = (): Promise<void> => {
           async () => {
             while (next < batch.length) {
               const entry = batch[next++];
-              if (await deliver(entry, send))
-                done.add(entry.row.hold_nonce ?? "");
+              if (await deliver(entry, send)) done.add(entryKey(entry));
             }
           },
         ),
@@ -490,17 +508,17 @@ export const flushHoldOutbox = (): Promise<void> => {
     try {
       if (disk !== null) {
         await journalOp(async () => {
-          const keptByNonce = new Map<string, TEntry>();
+          const keptByKey = new Map<string, TEntry>();
           const pendingMemory = volatile.get(path);
           for (const entry of [
             ...disk,
             ...(appendedDuringFlush ?? []),
             ...(pendingMemory?.values() ?? []),
           ]) {
-            const nonce = entry.row.hold_nonce ?? "";
-            if (!done.has(nonce)) keptByNonce.set(nonce, entry);
+            const key = entryKey(entry);
+            if (!done.has(key)) keptByKey.set(key, entry);
           }
-          const kept = [...keptByNonce.values()];
+          const kept = [...keptByKey.values()];
           await writeEntries(path, kept);
           pendingMemory?.clear();
           if (pendingMemory?.size === 0) volatile.delete(path);
@@ -548,7 +566,7 @@ export const enqueueHoldRecord = async (
         memory = new Map();
         volatile.set(path, memory);
       }
-      memory.set(row.hold_nonce ?? "", entry);
+      memory.set(entryKey(entry), entry);
       if (flushPath === path) appendedDuringFlush?.push(entry);
     }
   });
@@ -586,12 +604,11 @@ export const holdOutboxBacklog = (): {
   const entries = new Map<string, TEntry>();
   try {
     for (const entry of parseEntries(readText(path)))
-      entries.set(entry.row.hold_nonce ?? "", entry);
+      entries.set(entryKey(entry), entry);
   } catch (error) {
     console.error("hold outbox: cannot inspect journal", error);
   }
-  for (const [nonce, entry] of volatile.get(path) ?? [])
-    entries.set(nonce, entry);
+  for (const [key, entry] of volatile.get(path) ?? []) entries.set(key, entry);
   let oldest: number | null = null;
   for (const entry of entries.values()) {
     if (Number.isFinite(entry.queued_at))
