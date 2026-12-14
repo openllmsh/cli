@@ -366,8 +366,11 @@ export const createDeviceAccessVerify = (
 
   /**
    * Report a bootstrap refusal when it starts or changes, then once per
-   * {@link PIN_REJECTION_REPORT_INTERVAL_MS} while it lasts. `repeat_count`
-   * carries how many ticks the report stands for.
+   * {@link PIN_REJECTION_REPORT_INTERVAL_MS} while it lasts. A repeated report
+   * carries the ticks it stands for in `repeat_count`; ticks silent when the
+   * refusal changes, ends, or the daemon restarts are not counted. Silent
+   * ticks are silent in the local log too. Not `takeRepeatWindow`: that one
+   * is a fixed minute and never restarts when what it guards changes.
    */
   const reportCloudRejection = (
     cause: TPinRejectionCause,
@@ -377,14 +380,17 @@ export const createDeviceAccessVerify = (
     const now = nowMs();
     const last = reportedRejection;
     const same = last !== null && last.state === state;
-    if (same && now - last.at < PIN_REJECTION_REPORT_INTERVAL_MS) {
+    // A clock stepped back must not stretch the silence: only a wait that
+    // is still inside the interval is silent.
+    const waited = same ? now - last.at : -1;
+    if (same && waited >= 0 && waited < PIN_REJECTION_REPORT_INTERVAL_MS) {
       last.repeats += 1;
       return;
     }
-    const repeat_count = (same ? last.repeats : 0) + 1;
+    const repeatCount = (same ? last.repeats : 0) + 1;
     reportedRejection = { state, at: now, repeats: 0 };
     warn("device-access", pinRejectionMessage(cause), meta, {
-      timings: { repeat_count },
+      timings: { repeat_count: repeatCount },
     });
   };
   /** Nonce LRU — expire after the grant ts window; hard-cap above. */
@@ -558,6 +564,8 @@ export const createDeviceAccessVerify = (
     const incomingControl = options?.kind === "control";
     let next: TDeviceAccessPin | null | undefined;
     let rotationAttempted = false;
+    // Which branch refused, read here and not after the rotation walk's await.
+    let refusedByEnvAnchor = false;
     if (local) {
       next =
         pubkey === null
@@ -585,6 +593,7 @@ export const createDeviceAccessVerify = (
     } else if (pinFromEnvAnchor) {
       // An env-file anchor is moved only by re-running install/update.
       rotationAttempted = (options?.rotations?.length ?? 0) > 0;
+      refusedByEnvAnchor = true;
       next = undefined;
     } else if (prevPin.kind === "control" && options?.rotations !== undefined) {
       rotationAttempted = options.rotations.length > 0;
@@ -612,7 +621,7 @@ export const createDeviceAccessVerify = (
         const cause: TPinRejectionCause =
           pubkey === null
             ? "cloud_sent_none"
-            : pinFromEnvAnchor
+            : refusedByEnvAnchor
               ? "anchor_pins_another"
               : rotationAttempted
                 ? "rotation_invalid"
