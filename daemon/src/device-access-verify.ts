@@ -219,6 +219,43 @@ export type TDeviceAccessVerifyDeps = {
    * `OPENLLM_DEVICE_ANCHOR`).
    */
   readonly anchorControlPubkey?: () => string | null;
+  /** Clock for {@link PIN_REJECTION_REPORT_INTERVAL_MS}. Defaults to `Date.now`. */
+  readonly nowMs?: () => number;
+  /** Where a refused pin is reported. Defaults to {@link logWarn}. */
+  readonly warn?: typeof logWarn;
+};
+
+/**
+ * How often a refusal that lasts is reported again. Bootstrap offers the
+ * cloud's key on every tick, so a pin that refuses it keeps refusing it for
+ * as long as the two disagree: one report a day says the device is still
+ * affected without one report per tick.
+ */
+const PIN_REJECTION_REPORT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/** Why a pin was refused. Each is its own sentence, so its own issue. */
+type TPinRejectionCause =
+  | "local_differs_from_anchor"
+  | "cloud_sent_none"
+  | "anchor_pins_another"
+  | "rotation_invalid"
+  | "differs_from_pinned";
+
+const pinRejectionMessage = (
+  cause: TPinRejectionCause,
+): ReturnType<typeof safeDiagnosticMessage> => {
+  switch (cause) {
+    case "local_differs_from_anchor":
+      return safeDiagnosticMessage`Device control key rejected: it differs from the install anchor.`;
+    case "cloud_sent_none":
+      return safeDiagnosticMessage`Device control key kept: the cloud sent none.`;
+    case "anchor_pins_another":
+      return safeDiagnosticMessage`Device control key rejected: the install anchor pins another key.`;
+    case "rotation_invalid":
+      return safeDiagnosticMessage`Device control key rejected: its rotation chain is invalid.`;
+    case "differs_from_pinned":
+      return safeDiagnosticMessage`Device control key rejected: it differs from the pinned key.`;
+  }
 };
 
 /** The control pubkey inside the env file's device anchor, or null. */
@@ -315,6 +352,41 @@ export const createDeviceAccessVerify = (
   // keypair/env, so the binding may not be initialised at module load.
   const ownPublicKey = deps.ownPublicKey ?? ((): string => daemonPublicKey());
   const anchorPubkey = deps.anchorControlPubkey ?? envAnchorControlPubkey;
+  const nowMs = deps.nowMs ?? ((): number => Date.now());
+  // Deferred like `ownPublicKey`: the logger binding may not be initialised
+  // when the module-level verifier is built.
+  const warn: typeof logWarn =
+    deps.warn ?? ((...args): void => logWarn(...args));
+  /** The refusal last reported from bootstrap, and the ticks silent since. */
+  let reportedRejection: {
+    readonly state: string;
+    readonly at: number;
+    repeats: number;
+  } | null = null;
+
+  /**
+   * Report a bootstrap refusal when it starts or changes, then once per
+   * {@link PIN_REJECTION_REPORT_INTERVAL_MS} while it lasts. `repeat_count`
+   * carries how many ticks the report stands for.
+   */
+  const reportCloudRejection = (
+    cause: TPinRejectionCause,
+    state: string,
+    meta: Record<string, unknown>,
+  ): void => {
+    const now = nowMs();
+    const last = reportedRejection;
+    const same = last !== null && last.state === state;
+    if (same && now - last.at < PIN_REJECTION_REPORT_INTERVAL_MS) {
+      last.repeats += 1;
+      return;
+    }
+    const repeat_count = (same ? last.repeats : 0) + 1;
+    reportedRejection = { state, at: now, repeats: 0 };
+    warn("device-access", pinRejectionMessage(cause), meta, {
+      timings: { repeat_count },
+    });
+  };
   /** Nonce LRU — expire after the grant ts window; hard-cap above. */
   const nonceOrder: string[] = [];
   const nonceSeen = new Map<string, number>();
@@ -445,9 +517,10 @@ export const createDeviceAccessVerify = (
     const envAnchor = local ? anchorPubkey() : null;
     if (envAnchor !== null && pubkey !== envAnchor) {
       if (log) {
-        logWarn(
+        // A local confirmation is someone's own attempt: every one is reported.
+        warn(
           "device-access",
-          safeDiagnosticMessage`device_access_pubkey pin rejected`,
+          pinRejectionMessage("local_differs_from_anchor"),
           {
             previous: prevPin === null ? "null" : prevPin.kind,
             next: pubkey === null ? "null" : "control",
@@ -459,6 +532,7 @@ export const createDeviceAccessVerify = (
     }
 
     if (prev === pubkey) {
+      reportedRejection = null;
       // A local confirmation of the key already pinned anchors it. The cloud
       // alone can never relabel or anchor a pin.
       if (
@@ -535,9 +609,17 @@ export const createDeviceAccessVerify = (
     if (next === undefined) {
       const reason = rotationAttempted ? "bad_rotation" : "tofu_mismatch";
       if (log) {
-        logWarn(
-          "device-access",
-          safeDiagnosticMessage`device_access_pubkey pin rejected`,
+        const cause: TPinRejectionCause =
+          pubkey === null
+            ? "cloud_sent_none"
+            : pinFromEnvAnchor
+              ? "anchor_pins_another"
+              : rotationAttempted
+                ? "rotation_invalid"
+                : "differs_from_pinned";
+        reportCloudRejection(
+          cause,
+          `${cause}\n${prev ?? ""}\n${pubkey ?? ""}`,
           {
             previous: prevPin === null ? "null" : prevPin.kind,
             next:
@@ -550,6 +632,7 @@ export const createDeviceAccessVerify = (
     }
 
     pinned = next;
+    reportedRejection = null;
 
     pinFromEnvAnchor = false;
     // Prior-pin grants must not replay against the new pin.
