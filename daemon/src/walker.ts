@@ -3425,6 +3425,40 @@ const walkPlan = async (
     }
     reportHopFailure(hop, reason, status, cooldownReason, fleetOutcome);
   };
+  // A hop this device is signed out of, with no other device serving it
+  // (#640). Both auth gates (single- and multi-account) land here. The miss
+  // cools the hop for `auth` on every given account (null: the ambient one)
+  // and is recorded with that reason, one ledger row per cooldown window: a
+  // client retrying the same signed-out request adds trail entries, not
+  // `requests` rows. Marked directly, not through `noteAccountFailure`: the
+  // status read that found the miss already says signed out, so no status
+  // re-probe or push.
+  const noteSignedOutMiss = (
+    hop: THop,
+    reason: string,
+    fleetOutcome: TFleetOutcome | null,
+    accounts: readonly number[] | null,
+  ): void => {
+    const entry: THopTrailEntry = {
+      modelId: hop.modelId,
+      provider: hop.provider,
+      reason,
+    };
+    hopTrail.push(entry);
+    signedOutEntries.add(entry);
+    const onEachAccount = <T>(read: () => T): T[] =>
+      accounts === null
+        ? [read()]
+        : accounts.map((index) => runWithAccount(index, read));
+    const cooledForAuth = onEachAccount(
+      () => peekHopCooldown(hop.provider, hop.modelId)?.reason,
+    ).every((cooled) => cooled === "auth");
+    if (cooledForAuth) return;
+    onEachAccount(() =>
+      markHopCooldown(hop.provider, hop.modelId, "auth", walkSessionKey),
+    );
+    reportHopFailure(hop, reason, undefined, "auth", fleetOutcome);
+  };
   // A quota skip trails the hop with the fleet's miss, if any. It is not a
   // failure: no cloud row, no `failureRows`, no plan-cache bust.
   const noteQuotaSkip = (hop: THop, localReason: string): string => {
@@ -3627,13 +3661,23 @@ const walkPlan = async (
     if (tunneled instanceof Response)
       return { response: tunneled, servedLocally: false };
     lastError = withFleetMiss(lastError, tunneled);
-    addHopFailure(
+    if (tunneled.outcome === "peers_failed") {
+      // Another device tried and failed: that part may be transient.
+      addHopFailure(
+        hop,
+        lastError,
+        undefined,
+        undefined,
+        undefined,
+        tunneled.outcome,
+      );
+      return HOP_CONTINUE;
+    }
+    noteSignedOutMiss(
       hop,
       lastError,
-      undefined,
-      undefined,
-      undefined,
       tunneled.outcome,
+      subscriptionAccounts(hop.provider),
     );
     return HOP_CONTINUE;
   };
@@ -3751,23 +3795,7 @@ const walkPlan = async (
         );
         return HOP_CONTINUE;
       }
-      // Signed out here and no other device serves it (#640). Cool the hop
-      // for `auth` so the miss is recorded with its reason, and write one
-      // ledger row per cooldown window: a client retrying the same signed-out
-      // request adds trail entries, not `requests` rows.
-      const entry: THopTrailEntry = {
-        modelId: hop.modelId,
-        provider: hop.provider,
-        reason: lastError,
-      };
-      hopTrail.push(entry);
-      signedOutEntries.add(entry);
-      if (peekHopCooldown(hop.provider, hop.modelId)?.reason === "auth")
-        return HOP_CONTINUE;
-      // Marked directly, not through `noteAccountFailure`: the status read
-      // above already says signed out, so no status re-probe or push.
-      markHopCooldown(hop.provider, hop.modelId, "auth", walkSessionKey);
-      reportHopFailure(hop, lastError, undefined, "auth", tunneled.outcome);
+      noteSignedOutMiss(hop, lastError, tunneled.outcome, null);
       return HOP_CONTINUE;
     }
 
