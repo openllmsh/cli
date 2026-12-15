@@ -589,8 +589,9 @@ export const reportRelayDrop = (drop: TRelayDrop): void => {
     "control-channel",
     safeDiagnosticMessage`The relay connection dropped.`,
     {
-      code: drop.close_code,
-      wasClean: drop.was_clean,
+      ...(drop.close_code !== undefined
+        ? { code: drop.close_code, wasClean: drop.was_clean }
+        : {}),
       uptimeMs: drop.socket_uptime_ms,
       reconnectsLast10m: drop.reconnects_last_10m,
       trigger: drop.trigger,
@@ -600,8 +601,10 @@ export const reportRelayDrop = (drop: TRelayDrop): void => {
     },
     {
       timings: {
-        close_code: drop.close_code,
-        was_clean: drop.was_clean,
+        ...(drop.close_code !== undefined
+          ? { close_code: drop.close_code }
+          : {}),
+        ...(drop.was_clean !== undefined ? { was_clean: drop.was_clean } : {}),
         socket_uptime_ms: drop.socket_uptime_ms,
         reconnects_last_10m: drop.reconnects_last_10m,
         repeat_count: repeatCount,

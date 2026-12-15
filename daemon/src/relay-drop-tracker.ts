@@ -39,8 +39,10 @@ export const classifyRelaySocketError = (
 };
 
 export type TRelayDrop = {
-  readonly close_code: number;
-  readonly was_clean: boolean;
+  /** Only on trigger `close`: on `error` / `heartbeat_silent` partysocket's
+   *  close is synthetic (always 1000, clean), so it would mislead. */
+  readonly close_code?: number;
+  readonly was_clean?: boolean;
   readonly socket_uptime_ms: number;
   readonly reconnects_last_10m: number;
   readonly trigger: TDoctorTransportTrigger;
@@ -147,8 +149,9 @@ export const createRelayDropTracker = (): TRelayDropTracker => {
       const cleanCode = close.code === 1000 || close.code === 1001;
       if (trigger === "close" && cleanCode) return null;
       return {
-        close_code: close.code,
-        was_clean: close.wasClean,
+        ...(trigger === "close"
+          ? { close_code: close.code, was_clean: close.wasClean }
+          : {}),
         socket_uptime_ms: Math.min(
           Math.max(0, close.now - close.openedAt),
           MAX_UPTIME_MS,
