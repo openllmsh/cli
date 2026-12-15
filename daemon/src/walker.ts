@@ -76,6 +76,7 @@ import {
   resolveModelSettings,
   SERVED_BY_DEVICE_HEADER,
   STRIPPED_TOOLS_HEADER,
+  SUBSCRIPTION_NOT_SIGNED_IN_ERROR_CODE,
   servesToolKind,
   TOOL_SESSION_HEADER,
   TOOL_UNSUPPORTED_CODE,
@@ -3299,6 +3300,10 @@ const walkPlan = async (
   let lastError: string | null = null;
   let firstTerminalResponse: Response | null = null;
   const hopTrail: THopTrailEntry[] = [];
+  // Trail entries of hops that failed only because this device is signed out
+  // of the subscription (auth gate, or its `auth` cooldown). A walk whose
+  // whole trail is these answers 403, not a retryable 502 (#640).
+  const signedOutEntries = new Set<THopTrailEntry>();
   const attempted: string[] = [];
   let contextDemotionTarget: string | null = null;
   const sampleQuotaUsage = (
@@ -3734,14 +3739,35 @@ const walkPlan = async (
         return { response: tunneled, servedLocally: false };
       }
       lastError = withFleetMiss(lastError, tunneled);
-      addHopFailure(
-        hop,
-        lastError,
-        undefined,
-        undefined,
-        undefined,
-        tunneled.outcome,
-      );
+      if (tunneled.outcome === "peers_failed") {
+        // Another device tried and failed: that part may be transient.
+        addHopFailure(
+          hop,
+          lastError,
+          undefined,
+          undefined,
+          undefined,
+          tunneled.outcome,
+        );
+        return HOP_CONTINUE;
+      }
+      // Signed out here and no other device serves it (#640). Cool the hop
+      // for `auth` so the miss is recorded with its reason, and write one
+      // ledger row per cooldown window: a client retrying the same signed-out
+      // request adds trail entries, not `requests` rows.
+      const entry: THopTrailEntry = {
+        modelId: hop.modelId,
+        provider: hop.provider,
+        reason: lastError,
+      };
+      hopTrail.push(entry);
+      signedOutEntries.add(entry);
+      if (peekHopCooldown(hop.provider, hop.modelId)?.reason === "auth")
+        return HOP_CONTINUE;
+      // Marked directly, not through `noteAccountFailure`: the status read
+      // above already says signed out, so no status re-probe or push.
+      markHopCooldown(hop.provider, hop.modelId, "auth", walkSessionKey);
+      reportHopFailure(hop, lastError, undefined, "auth", tunneled.outcome);
       return HOP_CONTINUE;
     }
 
@@ -4401,11 +4427,23 @@ const walkPlan = async (
         return fleetDecline(hop.provider, "cooling");
       }
       lastError = `hop ${hop.modelId} skipped: cooling down after a recent failure`;
-      hopTrail.push({
+      const skipEntry: THopTrailEntry = {
         modelId: hop.modelId,
         provider: hop.provider,
         reason: lastError,
-      });
+      };
+      hopTrail.push(skipEntry);
+      if (
+        subscriptionAccounts(hop.provider).every(
+          (index) =>
+            runWithAccount(
+              index,
+              () => peekHopCooldown(hop.provider, hop.modelId)?.reason,
+            ) === "auth",
+        )
+      ) {
+        signedOutEntries.add(skipEntry);
+      }
       // Record subscription hops skipped by the cooldown gate for the post-loop
       // recovery pass (API-key hops cool via the cloud — excluded). A transient
       // sibling-set cooldown may be bypassable once the authoritative usage
@@ -4999,6 +5037,22 @@ const walkPlan = async (
       : lastError !== null
         ? ` (last: ${lastError})`
         : "";
+  // Every hop failed only because this device is signed out of it: the
+  // user has to sign in, so no retry can help — answer a non-retryable 403
+  // (mirroring the cloud's `subscription_requires_daemon`), not a 502 every
+  // SDK retries (#640).
+  if (
+    hopTrail.length > 0 &&
+    hopTrail.every((entry) => signedOutEntries.has(entry))
+  ) {
+    return withHopTrailHeaders(
+      errorJson(
+        403,
+        `subscription not signed in on this device${trailSummary}`,
+        SUBSCRIPTION_NOT_SIGNED_IN_ERROR_CODE,
+      ),
+    );
+  }
   return withHopTrailHeaders(
     errorJson(502, `all hops in the plan failed${trailSummary}`),
   );
