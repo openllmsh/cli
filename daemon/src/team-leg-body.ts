@@ -100,6 +100,8 @@ export const observeTeamResponseStream = (
       if (
         value === "event: message_stop" ||
         value === "event: response.completed" ||
+        // A token or filter cutoff is still a finished turn with final usage.
+        value === "event: response.incomplete" ||
         value === "data: [DONE]"
       )
         complete = true;
