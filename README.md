@@ -212,17 +212,24 @@ binary where the service runs it, and turn off auto-update so a published
 release doesn't replace your build:
 
 ```sh
-bun scripts/compile.ts --host --version 0.0.1-local   # any version but 0.0.0-dev
+# The release this checkout is based on, plus "-local" (e.g. 2.10.47-local)
+VERSION="$(bun -p 'require("./manifest.ts").CLI_RELEASE.tag.slice(1)')-local"
+bun scripts/compile.ts --host --version "$VERSION"
 mkdir -p ~/.openllm/bin
 install -m 755 dist/openllm ~/.openllm/bin/openllm
 ~/.openllm/bin/openllm daemon auto-update off
 ~/.openllm/bin/openllm daemon start
 ```
 
+Don't make up a low version such as `0.0.1`: some providers need a minimum
+daemon version, and the dashboard won't connect them on an older one.
+
 The service always runs `~/.openllm/bin/openllm` when it exists, so a binary
 started from anywhere else would leave an older install in charge. `start`
 asks for a key unless `~/.openllm/.env` already has one (or pass
-`OPENLLM_API_KEY`). To go back to release binaries, run the installer again and
+`OPENLLM_API_KEY`). `auto-update off` only stops background updates: updating
+from the dashboard or with `openllm update` still installs the published
+release. To go back to release binaries, run the installer again and
 `openllm daemon auto-update on`.
 
 ## Verify
