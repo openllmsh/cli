@@ -263,6 +263,7 @@ import {
   isHopCoolingDown,
   markHopCooldown,
   peekHopCooldown,
+  TRANSIENT_COOLDOWN_REASONS,
 } from "./hop-cooldown";
 import {
   currentHopOutputLimits,
@@ -3301,9 +3302,13 @@ const walkPlan = async (
   let firstTerminalResponse: Response | null = null;
   const hopTrail: THopTrailEntry[] = [];
   // Trail entries of hops that failed only because this device is signed out
-  // of the subscription (auth gate, or its `auth` cooldown). A walk whose
-  // whole trail is these answers 403, not a retryable 502 (#640).
+  // of the subscription. A walk whose whole trail is these answers 403, not a
+  // retryable 502 (#640).
   const signedOutEntries = new Set<THopTrailEntry>();
+  // Trail entries of hops the cooldown gate skipped. The mark doesn't say the
+  // device is signed out (an upstream 401 sets `auth` too), so they count only
+  // if the recovery pass's own status read then sees that.
+  const cooldownSkipEntries = new Set<THopTrailEntry>();
   const attempted: string[] = [];
   let contextDemotionTarget: string | null = null;
   const sampleQuotaUsage = (
@@ -3425,20 +3430,41 @@ const walkPlan = async (
     }
     reportHopFailure(hop, reason, status, cooldownReason, fleetOutcome);
   };
-  // A hop this device is signed out of, with no other device serving it
-  // (#640). Both auth gates (single- and multi-account) land here. The miss
-  // cools the hop for `auth` on every given account (null: the ambient one)
-  // and is recorded with that reason, one ledger row per cooldown window: a
-  // client retrying the same signed-out request adds trail entries, not
-  // `requests` rows. Marked directly, not through `noteAccountFailure`: the
-  // status read that found the miss already says signed out, so no status
-  // re-probe or push.
-  const noteSignedOutMiss = (
+  // Did this walk's status read definitely see every given account signed out?
+  // A probe that timed out or failed is not a logout, and never counts.
+  const isSignedOutHere = (
+    provider: string,
+    accounts: readonly number[],
+  ): boolean =>
+    accounts.every((index) =>
+      runWithAccount(
+        index,
+        () => connectedByProvider.get(provider)?.signedOut === true,
+      ),
+    );
+  // No local login and no fleet answer: where both auth gates (single- and
+  // multi-account) land. Only a definite signed-out read with no other device
+  // serving the provider is user-actionable (#640); a failed probe or a failed
+  // peer may recover, so it stays an ordinary, uncooled, retryable failure.
+  //
+  // A signed-out miss cools the hop for `auth` on every account and writes one
+  // ledger row per cooldown window: a retry while every account is already
+  // under a hard mark adds a trail entry, not a `requests` row. Marked
+  // directly, not through `noteAccountFailure`: the status read already says
+  // signed out, so no status re-probe or push.
+  const noteAuthGateMiss = (
     hop: THop,
     reason: string,
     fleetOutcome: TFleetOutcome | null,
-    accounts: readonly number[] | null,
   ): void => {
+    const accounts = subscriptionAccounts(hop.provider);
+    if (
+      fleetOutcome === "peers_failed" ||
+      !isSignedOutHere(hop.provider, accounts)
+    ) {
+      addHopFailure(hop, reason, undefined, undefined, undefined, fleetOutcome);
+      return;
+    }
     const entry: THopTrailEntry = {
       modelId: hop.modelId,
       provider: hop.provider,
@@ -3446,17 +3472,18 @@ const walkPlan = async (
     };
     hopTrail.push(entry);
     signedOutEntries.add(entry);
-    const onEachAccount = <T>(read: () => T): T[] =>
-      accounts === null
-        ? [read()]
-        : accounts.map((index) => runWithAccount(index, read));
-    const cooledForAuth = onEachAccount(
-      () => peekHopCooldown(hop.provider, hop.modelId)?.reason,
-    ).every((cooled) => cooled === "auth");
-    if (cooledForAuth) return;
-    onEachAccount(() =>
-      markHopCooldown(hop.provider, hop.modelId, "auth", walkSessionKey),
-    );
+    const alreadyCooled = accounts.every((index) => {
+      const mark = runWithAccount(index, () =>
+        peekHopCooldown(hop.provider, hop.modelId),
+      );
+      return mark !== undefined && !TRANSIENT_COOLDOWN_REASONS.has(mark.reason);
+    });
+    if (alreadyCooled) return;
+    for (const index of accounts) {
+      runWithAccount(index, () =>
+        markHopCooldown(hop.provider, hop.modelId, "auth", walkSessionKey),
+      );
+    }
     reportHopFailure(hop, reason, undefined, "auth", fleetOutcome);
   };
   // A quota skip trails the hop with the fleet's miss, if any. It is not a
@@ -3661,24 +3688,7 @@ const walkPlan = async (
     if (tunneled instanceof Response)
       return { response: tunneled, servedLocally: false };
     lastError = withFleetMiss(lastError, tunneled);
-    if (tunneled.outcome === "peers_failed") {
-      // Another device tried and failed: that part may be transient.
-      addHopFailure(
-        hop,
-        lastError,
-        undefined,
-        undefined,
-        undefined,
-        tunneled.outcome,
-      );
-      return HOP_CONTINUE;
-    }
-    noteSignedOutMiss(
-      hop,
-      lastError,
-      tunneled.outcome,
-      subscriptionAccounts(hop.provider),
-    );
+    noteAuthGateMiss(hop, lastError, tunneled.outcome);
     return HOP_CONTINUE;
   };
   const serveSubscriptionAccounts: typeof serveSubscriptionAccountsBody =
@@ -3783,19 +3793,7 @@ const walkPlan = async (
         return { response: tunneled, servedLocally: false };
       }
       lastError = withFleetMiss(lastError, tunneled);
-      if (tunneled.outcome === "peers_failed") {
-        // Another device tried and failed: that part may be transient.
-        addHopFailure(
-          hop,
-          lastError,
-          undefined,
-          undefined,
-          undefined,
-          tunneled.outcome,
-        );
-        return HOP_CONTINUE;
-      }
-      noteSignedOutMiss(hop, lastError, tunneled.outcome, null);
+      noteAuthGateMiss(hop, lastError, tunneled.outcome);
       return HOP_CONTINUE;
     }
 
@@ -4461,17 +4459,7 @@ const walkPlan = async (
         reason: lastError,
       };
       hopTrail.push(skipEntry);
-      if (
-        subscriptionAccounts(hop.provider).every(
-          (index) =>
-            runWithAccount(
-              index,
-              () => peekHopCooldown(hop.provider, hop.modelId)?.reason,
-            ) === "auth",
-        )
-      ) {
-        signedOutEntries.add(skipEntry);
-      }
+      cooldownSkipEntries.add(skipEntry);
       // Record subscription hops skipped by the cooldown gate for the post-loop
       // recovery pass (API-key hops cool via the cloud — excluded). A transient
       // sibling-set cooldown may be bypassable once the authoritative usage
@@ -5071,7 +5059,17 @@ const walkPlan = async (
   // SDK retries (#640).
   if (
     hopTrail.length > 0 &&
-    hopTrail.every((entry) => signedOutEntries.has(entry))
+    hopTrail.every(
+      (entry) =>
+        signedOutEntries.has(entry) ||
+        (cooldownSkipEntries.has(entry) &&
+          isSignedOutHere(
+            entry.provider,
+            subscriptionAccounts(entry.provider),
+          ) &&
+          // The skip never asked the fleet; a peer could serve a retry.
+          fleetSubscriptionServersFor(entry.provider).length === 0),
+    )
   ) {
     return withHopTrailHeaders(
       errorJson(
