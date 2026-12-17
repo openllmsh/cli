@@ -123,7 +123,8 @@ export const AGY_AUTH_REQUIRED_RE =
 const AGY_AUTH_ERROR_RE =
   /^(?:authentication failed or timed out|authentication required\b)/i;
 
-/** How much of stderr's end is kept to match the marker across chunks. */
+/** How much of stderr's end is carried over, for a marker split across
+ *  chunks: longer than either marker sentence. */
 const AGY_STDERR_TAIL_CHARS = 256;
 
 const defaultRun: TAgyRun = async (args) => {
@@ -162,10 +163,11 @@ const defaultRun: TAgyRun = async (args) => {
       const { done, value } = await reader.read();
       if (done) return;
       if (authRequired) continue;
-      tail = (tail + decoder.decode(value, { stream: true })).slice(
-        -AGY_STDERR_TAIL_CHARS,
-      );
-      if (AGY_AUTH_REQUIRED_RE.test(tail)) noteAuthRequired();
+      // Match before cutting: one chunk can hold the marker and then far more
+      // text than the tail keeps (Google's sign-in link follows it).
+      const text = tail + decoder.decode(value, { stream: true });
+      if (AGY_AUTH_REQUIRED_RE.test(text)) noteAuthRequired();
+      tail = text.slice(-AGY_STDERR_TAIL_CHARS);
     }
   })().catch(() => {});
   // At the deadline: SIGKILL (agy can ignore SIGTERM), cancel the stdout
