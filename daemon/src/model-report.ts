@@ -22,8 +22,8 @@ import type {
   TDaemonModelsReason,
   TDaemonModelsStatus,
   TDaemonProviderConnection,
+  TOAuthProviderSlug,
   TProviderModelEntry,
-  TSubscriptionProviderSlug,
 } from "@openllmsh/sdk/protocol";
 import {
   DaemonModelsReason,
@@ -128,7 +128,7 @@ const noteConnectedListModelsNull = (
   reason: TListModelsNullReason,
 ): void => {
   logWarn("model-report", listModelsNullMessage(reason), undefined, {
-    provider: slug as TSubscriptionProviderSlug,
+    provider: slug as TOAuthProviderSlug,
     observation: "connected",
   });
 };

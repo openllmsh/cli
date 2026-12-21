@@ -1,4 +1,4 @@
-import type { TSubscriptionProviderSlug } from "@openllmsh/sdk/protocol";
+import type { TOAuthProviderSlug } from "@openllmsh/sdk/protocol";
 import { antigravityDelegate } from "./antigravity";
 import { chatgptDelegate } from "./chatgpt";
 import { claudeCodeDelegate } from "./claude-code";
@@ -28,13 +28,8 @@ export const DELEGATES: Readonly<Record<string, TProviderDelegate>> = {
 /**
  * Check if a provider slug is an OAuth/vendor-CLI provider served by the daemon.
  */
-export const isOAuthSlug = (slug: string): slug is TSubscriptionProviderSlug =>
+export const isOAuthSlug = (slug: string): slug is TOAuthProviderSlug =>
   Object.hasOwn(DELEGATES, slug);
-
-/**
- * @deprecated Use isOAuthSlug instead. Kept for backward compatibility.
- */
-export const isSubscriptionSlug = isOAuthSlug;
 
 export const getDelegate = (slug: string): TProviderDelegate | null =>
   DELEGATES[slug] ?? null;

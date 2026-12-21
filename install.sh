@@ -2326,7 +2326,7 @@ provision_clis() {
   # Dest launchers match VENDOR-DEFAULT `hostCliCandidates` in
   # packages/cli/daemon/src/cli-paths.ts; URLs match `VENDOR_CLI_INSTALL_CMD` in
   # lib/hooks/use-daemon.ts + `installHint` in packages/cli/src/clients/registry.ts.
-  # Slugs are the protocol SubscriptionProviderSlug literals.
+  # Slugs are the protocol OAuthProviderSlug literals.
   local specs=(
     "Claude Code|claude|claude_code|$HOME/.local/bin/claude|https://claude.ai/install.sh"
     "Codex|codex|chatgpt|$HOME/.local/bin/codex|https://chatgpt.com/codex/install.sh"

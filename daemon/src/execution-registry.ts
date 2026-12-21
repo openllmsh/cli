@@ -10,7 +10,7 @@
 import type {
   TBridgeVariant,
   TExecutionSelection,
-  TSubscriptionProviderSlug,
+  TOAuthProviderSlug,
   TToolKind,
 } from "@openllmsh/sdk/protocol";
 import {
@@ -21,7 +21,7 @@ import {
 export type TExecutionVariant = TBridgeVariant | "handrolled";
 
 export type TProviderExecutionRegistration = {
-  readonly provider: TSubscriptionProviderSlug;
+  readonly provider: TOAuthProviderSlug;
   /** Duplicate-free supported methods. Order does not select a default. */
   readonly variants: readonly TExecutionVariant[];
   readonly defaultSelection: TExecutionSelection;

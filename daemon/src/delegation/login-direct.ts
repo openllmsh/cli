@@ -15,7 +15,7 @@
  * there is no cycle.
  */
 
-import type { TSubscriptionProviderSlug } from "@openllmsh/sdk/protocol";
+import type { TOAuthProviderSlug } from "@openllmsh/sdk/protocol";
 import {
   classifyFailureOutput,
   wireCompatibleFailureSignature,
@@ -495,11 +495,11 @@ const LIFECYCLE_PROVIDERS = [
   "cursor",
   "muse",
   "antigravity",
-] as const satisfies ReadonlyArray<TSubscriptionProviderSlug>;
+] as const satisfies ReadonlyArray<TOAuthProviderSlug>;
 
 const lifecycleProviderOf = (
   provider: string,
-): TSubscriptionProviderSlug | undefined =>
+): TOAuthProviderSlug | undefined =>
   LIFECYCLE_PROVIDERS.find((item) => item === provider);
 
 /** Stage recorder for browser-URL stream logins (correlated to the flow). */

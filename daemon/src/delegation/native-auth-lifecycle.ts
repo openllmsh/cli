@@ -2,7 +2,7 @@ import type {
   TDoctorAuthOperationKind,
   TDoctorAuthPhase,
   TDoctorOutcomeLedger,
-  TSubscriptionProviderSlug,
+  TOAuthProviderSlug,
 } from "@openllmsh/sdk/protocol";
 import { projectDoctorOutcomeLedger } from "@openllmsh/sdk/protocol";
 import { opaqueDoctorCorrelation } from "../doctor-report/correlation";
@@ -16,7 +16,7 @@ export type TNativeAuthLifecycleConfig = {
   readonly scope: string;
   readonly producer: TNativeAuthProducer;
   readonly operationId?: string;
-  readonly provider?: TSubscriptionProviderSlug;
+  readonly provider?: TOAuthProviderSlug;
 };
 
 /** Bounded per-attempt logging; independent of doctor-report batching. */

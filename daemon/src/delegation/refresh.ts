@@ -16,7 +16,7 @@
  * hard-expired — exactly "no latency unless the refresh is close".
  */
 
-import type { TSubscriptionProviderSlug } from "@openllmsh/sdk/protocol";
+import type { TOAuthProviderSlug } from "@openllmsh/sdk/protocol";
 import {
   AccountKeyedMap,
   accountScoped,
@@ -220,21 +220,19 @@ export class RefreshTriggerError extends Error {
 const SETTLED_FALLBACK = safeDiagnosticMessage`Credential refresh settled.`;
 
 /** Closed-enum doctor text only — no interpolation, no extra provider list. */
-const SETTLED_BY_PROVIDER: Record<
-  TSubscriptionProviderSlug,
-  TSafeDiagnosticMessage
-> = {
-  claude_code: safeDiagnosticMessage`Credential refresh settled for claude_code.`,
-  chatgpt: safeDiagnosticMessage`Credential refresh settled for chatgpt.`,
-  kimi_code: safeDiagnosticMessage`Credential refresh settled for kimi_code.`,
-  grok: safeDiagnosticMessage`Credential refresh settled for grok.`,
-  cursor: safeDiagnosticMessage`Credential refresh settled for cursor.`,
-  muse: safeDiagnosticMessage`Credential refresh settled for muse.`,
-  antigravity: safeDiagnosticMessage`Credential refresh settled for antigravity.`,
-};
+const SETTLED_BY_PROVIDER: Record<TOAuthProviderSlug, TSafeDiagnosticMessage> =
+  {
+    claude_code: safeDiagnosticMessage`Credential refresh settled for claude_code.`,
+    chatgpt: safeDiagnosticMessage`Credential refresh settled for chatgpt.`,
+    kimi_code: safeDiagnosticMessage`Credential refresh settled for kimi_code.`,
+    grok: safeDiagnosticMessage`Credential refresh settled for grok.`,
+    cursor: safeDiagnosticMessage`Credential refresh settled for cursor.`,
+    muse: safeDiagnosticMessage`Credential refresh settled for muse.`,
+    antigravity: safeDiagnosticMessage`Credential refresh settled for antigravity.`,
+  };
 
 const SETTLED_BY_PROVIDER_CALLER: Record<
-  TSubscriptionProviderSlug,
+  TOAuthProviderSlug,
   Record<TRefreshCaller, TSafeDiagnosticMessage>
 > = {
   claude_code: {
@@ -281,7 +279,7 @@ const SETTLED_BY_PROVIDER_CALLER: Record<
   },
 };
 
-const isOAuthProviderSlug = (slug: string): slug is TSubscriptionProviderSlug =>
+const isOAuthProviderSlug = (slug: string): slug is TOAuthProviderSlug =>
   Object.hasOwn(SETTLED_BY_PROVIDER, slug);
 
 const settledDoctorMessage = (

@@ -18,7 +18,7 @@ import type {
   TAuthSessionLostDiagnosticCode,
   TDaemonProviderAuthStatus,
   TDaemonProviderConnection,
-  TSubscriptionProviderSlug,
+  TOAuthProviderSlug,
 } from "@openllmsh/sdk/protocol";
 import { normalizeProviderConnection } from "@openllmsh/sdk/protocol";
 import { emitAuth } from "./auth-events";
@@ -34,7 +34,7 @@ export type TAuthStatusBaseline = {
 };
 
 export type TAuthLossEdge = {
-  readonly slug: TSubscriptionProviderSlug;
+  readonly slug: TOAuthProviderSlug;
   readonly lost: boolean;
   readonly diagnostic_code?: TAuthSessionLostDiagnosticCode;
   readonly account_hash?: string;

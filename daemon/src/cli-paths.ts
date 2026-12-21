@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import type { TSubscriptionProviderSlug } from "@openllmsh/sdk/protocol";
+import type { TOAuthProviderSlug } from "@openllmsh/sdk/protocol";
 import { scopedSlug } from "./account-scope";
 import { stateDir } from "./env";
 import { interpreterDirFor } from "./launcher-profile-state";
@@ -34,9 +34,9 @@ import { augmentSpawnPath, resolveOnPath } from "./path-utils";
 import { daemonTempDir } from "./sandbox/working-set";
 
 /** The providers with an isolated CLI — exactly the closed
- *  `SubscriptionProviderSlug` vocabulary of the control schema, so a slug
+ *  `OAuthProviderSlug` vocabulary of the control schema, so a slug
  *  that reaches a CLI path provably came through the typed command union. */
-export type TCliProvider = TSubscriptionProviderSlug;
+export type TCliProvider = TOAuthProviderSlug;
 
 type TCliEnvCtx = {
   readonly home: string;
