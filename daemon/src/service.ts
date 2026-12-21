@@ -363,7 +363,9 @@ export const renderPlist = (binPath: string): string => {
        has no exponential ramp or start-limit, so a higher floor is the only
        native throttle on a crash loop; the hard ceiling is boot-guard.ts. -->
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>ProcessType</key><string>Background</string>
+  <!-- The daemon answers user requests (inference, sessions) at interactive
+       latency. Background would clamp it to background QoS and starve it. -->
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardOutPath</key><string>${out}</string>
   <key>StandardErrorPath</key><string>${err}</string>
 </dict>
