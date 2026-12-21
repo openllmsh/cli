@@ -14,9 +14,11 @@
  * The same runs also learn when the sign-in itself is gone: Google ended or
  * revoked the session while `agy`'s local sign-in (keychain item / token
  * file) is still there, so the metadata check keeps saying "signed in". A run
- * that agy answers with its own "authentication required" notes it here
- * ({@link noteAgySignedOut}); status then reports the provider disconnected
- * and Connect signs in afresh. A run that reaches Google clears it; since a
+ * whose own log shows Google refusing the sign-in (`invalid_grant`,
+ * `agySignInRefused`) notes it here ({@link noteAgySignedOut}); status then
+ * reports the provider disconnected and Connect signs in afresh. A run that
+ * could not reach Google notes nothing: agy's sign-in notice alone looks the
+ * same either way. A run that reaches Google clears it; since a
  * disconnected provider is no longer read for usage, status asks for one
  * such run every {@link AGY_LOST_RECHECK_MS} while it is set.
  *
@@ -79,8 +81,8 @@ export const noteAgyVerification = (required: boolean, token: number): void => {
   requestStatusPush();
 };
 
-/** agy refused the run that took `token` with "authentication required":
- *  the local sign-in no longer authenticates. Stale runs are ignored, as in
+/** Google refused the stored sign-in on the run that took `token`: the
+ *  local sign-in no longer authenticates. Stale runs are ignored, as in
  *  {@link noteAgyVerification}. */
 export const noteAgySignedOut = (token: number, nowMs = Date.now()): void => {
   const state = standingCell.get();
@@ -108,7 +110,7 @@ export const resetAgyVerification = (): void => {
 
 export const agyVerificationRequired = (): boolean => standingCell.get().held;
 
-/** The local sign-in is still there but agy says it no longer authenticates. */
+/** The local sign-in is still there but Google refused it. */
 export const agySessionLost = (): boolean => standingCell.get().lost;
 
 /**

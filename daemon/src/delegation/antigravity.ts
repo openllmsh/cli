@@ -191,21 +191,12 @@ const agyDeps = (bin: string): TAgyCliDeps => ({
 });
 
 /** Signed in through `agy` (metadata only). A leftover credential with no
- *  `agy` installed does not count, and neither does one `agy` itself said
- *  no longer authenticates (Google ended or revoked the session). */
+ *  `agy` installed does not count, and neither does one Google refused
+ *  (ended or revoked: `agySessionLost`). */
 const signedIn = async (): Promise<boolean> =>
   resolveAntigravityCli() !== null &&
   !agySessionLost() &&
   (await agyCliSignedIn(agyHome()));
-
-/** {@link agyDeps} for a run that may find the sign-in gone: agy then starts
- *  its own interactive sign-in, which must not open a tab on this machine. */
-const agyProbeDeps = async (bin: string): Promise<TAgyCliDeps> => {
-  const shimDir = await ensureNoBrowserShimDir();
-  return shimDir === null
-    ? agyDeps(bin)
-    : { ...agyDeps(bin), pathPrefix: shimDir };
-};
 
 /** `agy models` captured at sign-in, kept beside `agy`'s own state so the
  *  list survives a daemon restart without another `agy` launch. Not a token. */
@@ -397,7 +388,7 @@ const connect = (): Promise<TConnectResult> =>
         connected: async (): Promise<boolean> => {
           // Held for verification: Connect runs the verify step instead.
           if (agyVerificationRequired()) return false;
-          // The local sign-in no longer authenticates: Connect signs in anew.
+          // Google refused the local sign-in: Connect checks it again below.
           if (agySessionLost()) return false;
           const yes = await agyCliSignedIn(agyHome());
           const agyBin = resolveAntigravityCli();
@@ -440,15 +431,16 @@ const connect = (): Promise<TConnectResult> =>
         return { connected: false, detail: message };
       }
       // The sign-in is marked ended. Nothing is cleared on the mark alone:
-      // agy is asked once more, now, and only its own "sign in" answer lets
-      // this Connect replace the stored sign-in. An answer from Google clears
-      // the mark and the account stands; no answer changes nothing.
+      // agy is asked once more, now, and only Google refusing the sign-in
+      // again (`invalid_grant` in that run's log) lets this Connect replace
+      // the stored sign-in. An answer from Google clears the mark and the
+      // account stands; no answer (Google unreachable) changes nothing.
       let started = false;
       let endedConfirmed = false;
       if (agySessionLost()) {
         emitLoginStarted(flow);
         started = true;
-        const standing = await readAgyEligibility(await agyProbeDeps(agyBin));
+        const standing = await readAgyEligibility(agyDeps(agyBin));
         if (wiring.slot.wasCancelled()) {
           wiring.slot.end(flow.flowId);
           return { connected: false, detail: "sign-in cancelled" };
@@ -477,8 +469,8 @@ const connect = (): Promise<TConnectResult> =>
       if (!endedConfirmed && (await signedIn())) {
         if (!started) emitLoginStarted(flow);
         started = true;
-        const standing = await readAgyEligibility(await agyProbeDeps(agyBin));
-        // agy says the sign-in is gone (status had not learned of it yet):
+        const standing = await readAgyEligibility(agyDeps(agyBin));
+        // Google refused the sign-in (status had not learned of it yet):
         // this Connect signs in afresh, below.
         if (standing.kind === "signed_out" && !wiring.slot.wasCancelled()) {
           endedConfirmed = true;
@@ -531,9 +523,10 @@ const connect = (): Promise<TConnectResult> =>
           };
         }
       }
-      // A sign-in Google ended is still in agy's store, where the login
+      // A sign-in Google refused is still in agy's store, where the login
       // screen (and the metadata check that settles it) would take it for a
-      // live one: clear it so this Connect is a real sign-in.
+      // live one: clear it so this Connect is a real sign-in. Only ever on
+      // that refusal, seen by this Connect's own check above.
       if (endedConfirmed) {
         const removed = await removeAgySignIn(home).catch(
           (error: unknown): boolean => {
@@ -747,9 +740,9 @@ export const antigravityDelegate: TProviderDelegate = {
     // lets a sign-in that works again (or a wrong mark) clear itself.
     const recheckBin = signingIn ? null : resolveAntigravityCli();
     if (recheckBin !== null && claimAgySessionRecheck()) {
-      void agyProbeDeps(recheckBin)
-        .then(readAgyEligibility)
-        .catch((error: unknown) => logError("antigravity-status", error));
+      void readAgyEligibility(agyDeps(recheckBin)).catch((error: unknown) =>
+        logError("antigravity-status", error),
+      );
     }
     if (connected && !signingIn) clearPendingAuth(PROVIDER);
     const pending = connected && !signingIn ? null : getPendingAuth(PROVIDER);
@@ -830,7 +823,7 @@ export const antigravityDelegate: TProviderDelegate = {
   usage: async (): Promise<TProviderUsageSnapshot> => {
     const agyBin = resolveAntigravityCli();
     if (agyBin !== null && (await agyCliSignedIn(agyHome()))) {
-      return readAgyUsage(await agyProbeDeps(agyBin));
+      return readAgyUsage(agyDeps(agyBin));
     }
     return {
       kind: "unavailable",
