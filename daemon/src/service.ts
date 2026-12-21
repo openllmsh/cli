@@ -208,6 +208,39 @@ export const migrateLegacyInstall = (
   }
 };
 
+const BACKGROUND_PROCESS_TYPE =
+  /<key>ProcessType<\/key>\s*<string>Background<\/string>/;
+
+/**
+ * Boot migration for #460: installs registered before it run the LaunchAgent
+ * as `ProcessType Background`, which macOS throttles. Auto-update only
+ * kickstarts, and launchd keeps the definition it loaded, so the file is
+ * rewritten here without a reload; the next bootstrap (login or
+ * `openllm start`) runs the daemon as Standard. Only a plist that runs this
+ * state dir's binary is ours to rewrite, as in {@link migrateLegacyInstall}.
+ */
+export const migrateBackgroundLaunchAgent = (
+  opts: {
+    readonly compiled?: boolean;
+    readonly platform?: NodeJS.Platform;
+    readonly unitFile?: string;
+  } = {},
+): void => {
+  if (!(opts.compiled ?? DAEMON_VERSION !== "0.0.0-dev")) return;
+  if ((opts.platform ?? process.platform) !== "darwin") return;
+  const managed = managedBinPath();
+  try {
+    const unit = opts.unitFile ?? plistPath();
+    if (!existsSync(unit)) return;
+    const current = readFileSync(unit, "utf8");
+    if (!current.includes(`<string>${managed}</string>`)) return;
+    if (!BACKGROUND_PROCESS_TYPE.test(current)) return;
+    writeFileSync(unit, renderPlist(managed));
+  } catch {
+    // best-effort: `openllm start` writes a current plist too
+  }
+};
+
 /** Current numeric user id as a string. */
 const uid = (): number => (process.getuid ? process.getuid() : 0);
 /** macOS launchctl GUI domain for this user. */
