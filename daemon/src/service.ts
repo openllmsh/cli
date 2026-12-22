@@ -28,6 +28,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -209,7 +210,7 @@ export const migrateLegacyInstall = (
 };
 
 const BACKGROUND_PROCESS_TYPE =
-  /<key>ProcessType<\/key>\s*<string>Background<\/string>/;
+  /(<key>ProcessType<\/key>\s*<string>)Background(<\/string>)/;
 
 /**
  * Boot migration for #460: installs registered before it run the LaunchAgent
@@ -218,6 +219,9 @@ const BACKGROUND_PROCESS_TYPE =
  * rewritten here without a reload; the next bootstrap (login or
  * `openllm start`) runs the daemon as Standard. Only a plist that runs this
  * state dir's binary is ours to rewrite, as in {@link migrateLegacyInstall}.
+ * Nobody asked for this write, so it changes that one value and keeps any hand
+ * edits, and it renames into place: a truncated plist would leave the user
+ * with no daemon at the next login.
  */
 export const migrateBackgroundLaunchAgent = (
   opts: {
@@ -228,16 +232,25 @@ export const migrateBackgroundLaunchAgent = (
 ): void => {
   if (!(opts.compiled ?? DAEMON_VERSION !== "0.0.0-dev")) return;
   if ((opts.platform ?? process.platform) !== "darwin") return;
-  const managed = managedBinPath();
+  let temp: string | null = null;
   try {
-    const unit = opts.unitFile ?? plistPath();
-    if (!existsSync(unit)) return;
+    const link = opts.unitFile ?? plistPath();
+    if (!existsSync(link)) return;
+    const unit = realpathSync(link);
     const current = readFileSync(unit, "utf8");
-    if (!current.includes(`<string>${managed}</string>`)) return;
+    if (!current.includes(`<string>${managedBinPath()}</string>`)) return;
     if (!BACKGROUND_PROCESS_TYPE.test(current)) return;
-    writeFileSync(unit, renderPlist(managed));
+    // Not `.plist`: launchd loads every plist it finds in this directory.
+    temp = `${unit}.${process.pid}.tmp`;
+    writeFileSync(
+      temp,
+      current.replace(BACKGROUND_PROCESS_TYPE, "$1Standard$2"),
+      { mode: statSync(unit).mode & 0o777 },
+    );
+    renameSync(temp, unit);
   } catch {
     // best-effort: `openllm start` writes a current plist too
+    if (temp !== null) rmSync(temp, { force: true });
   }
 };
 
