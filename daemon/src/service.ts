@@ -811,7 +811,8 @@ const probeHealth = async (port: number): Promise<TDaemonHealth | null> => {
 const rejectSourceServiceRegistration = (): never => {
   process.stderr.write(
     "refusing to register a service from a source run.\n" +
-      "Build + install the compiled binary first: bun run daemon:dist && bun run daemon:dist:install\n",
+      "Build + install the compiled binary first: bun run daemon:dist && bun run daemon:dist:install\n" +
+      "Outside the monorepo, compile with a version: https://github.com/openllmsh/cli#run-a-source-build-as-your-daemon\n",
   );
   process.exit(2);
 };
