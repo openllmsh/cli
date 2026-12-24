@@ -149,19 +149,17 @@ const defaultRun: TAgyRun = async (args) => {
         /* already gone */
       }
       void stream.cancel().catch(() => {});
-      void errReader.cancel().catch(() => {});
       setTimeout(() => resolve("stopped"), AGY_KILL_DRAIN_MS).unref?.();
     };
   });
   const timer = setTimeout(() => stop(), args.timeoutMs);
   // Drained to its end either way, so a chatty agy never blocks on the pipe.
   void (async (): Promise<void> => {
-    const reader = errReader;
     const decoder = new TextDecoder();
     let tail = "";
     let seen = false;
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await errReader.read();
       if (done) return;
       if (seen) continue;
       // Match before cutting: one chunk can hold the notice and then far
@@ -189,6 +187,8 @@ const defaultRun: TAgyRun = async (args) => {
     return { code: null, stdout: "" };
   } finally {
     clearTimeout(timer);
+    // A child agy left behind can hold stderr open after a normal exit too.
+    void errReader.cancel().catch(() => {});
   }
 };
 

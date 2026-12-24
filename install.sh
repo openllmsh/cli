@@ -2117,10 +2117,10 @@ vendor_cli_resolve_curl() {
   printf '%s' "$curl_bin"
 }
 
-# True when `$1` is an `agy` at or above 1.5.30 — 1.5.0 added the built-in
+# True when `$1` is an `agy` at or above 1.5.1 — 1.5.0 added the built-in
 # ACP server (`agy acp`) the daemon uses for images, tools and its fallback,
-# 1.5.1 offers every model the account has to every ACP client, and 1.5.30 is
-# the oldest build seen to take `--log-file` (the daemon's rule: packages/cli/daemon/src/agy-version.ts). Run with a throwaway HOME: `--version` never touches the user's
+# and 1.5.1 offers every model the account has to every ACP client (the
+# daemon's rule: packages/cli/daemon/src/agy-version.ts). Run with a throwaway HOME: `--version` never touches the user's
 # own `agy` profile.
 agy_version_ok() {
   local v major minor out
@@ -2160,7 +2160,7 @@ agy_version_ok() {
   [ "$rc" -eq 0 ] || return 1
   # The daemon's rule (agy-version.ts): the WHOLE output is one version
   # (`1.5.13`, `agy 1.5.13`, `v1.5.13`, optional -pre / +build), and a
-  # prerelease of 1.5.30 is older than 1.5.30.
+  # prerelease of 1.5.1 is older than 1.5.1.
   # Exactly one nonblank line: a version plus a diagnostic is no version.
   [ "$(printf '%s\n' "$out" | grep -c '[^[:space:]]')" -eq 1 ] || return 1
   out="$(printf '%s\n' "$out" | grep '[^[:space:]]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
@@ -2177,8 +2177,8 @@ agy_version_ok() {
   [ "$major" -eq 1 ] || return 1
   [ "$minor" -gt 5 ] && return 0
   [ "$minor" -eq 5 ] || return 1
-  [ "$patch" -gt 30 ] && return 0
-  [ "$patch" -eq 30 ] || return 1
+  [ "$patch" -gt 1 ] && return 0
+  [ "$patch" -eq 1 ] || return 1
   [ -z "$pre" ]
 }
 
@@ -2199,7 +2199,7 @@ provision_antigravity() {
   # An older build (no `agy acp`) is upgraded by Google's installer, which
   # replaces ~/.local/bin/agy — the path the daemon resolves first.
   if [ -n "$found" ] && { [ ! -f "$found" ] || ! agy_version_ok "$found"; }; then
-    echo "  $name CLI: $found is unusable or older than 1.5.30 — updating."
+    echo "  $name CLI: $found is unusable or older than 1.5.1 — updating."
     found=""
   fi
   if [ -n "$found" ]; then
@@ -2240,7 +2240,7 @@ install_agy_cli() {
     [ -e "$backup" ] && backup="$dest.pre-1.5.$(date +%s).$$"
     mv "$dest" "$backup" || { backup=""; trap - HUP INT TERM; return 1; }
   fi
-  # Success is a USABLE launcher (a 1.5.30+ file), not merely the
+  # Success is a USABLE launcher (a 1.5.1+ file), not merely the
   # installer's exit status: anything less takes the rollback path.
   if "$curl_bin" -fsSL --proto '=https' "$url" | bash \
     && [ -f "$dest" ] && [ -x "$dest" ] && agy_version_ok "$dest"; then
@@ -2703,7 +2703,7 @@ build_vendor_status_line() {
       reason=""
     # Prefer a live binary over a stale progress record (e.g. leftover
     # stage=installing / failed after a successful vendor install).
-    # An `agy` older than 1.5.30 is not installed (it is being, or failed to
+    # An `agy` older than 1.5.1 is not installed (it is being, or failed to
     # be, upgraded): fall through to the worker's own record.
     # Antigravity: the daemon's precedence (an existing home launcher
     # decides; PATH only without it), and only a usable 1.5+ file counts.
