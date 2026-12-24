@@ -57,7 +57,8 @@ export type TRelayCloseInput = {
 };
 
 export type TRelayDropTracker = {
-  /** A socket opened. Counts a reconnect when an earlier socket had opened. */
+  /** A socket opened. Counts a reconnect when the last open one ended in a
+   *  drop — not after a clean close, a supersede or our own reconnect. */
   readonly noteOpen: (now: number) => void;
   /** The daemon is about to force a reconnect for missed heartbeat pongs. */
   readonly noteHeartbeatSilent: () => void;
@@ -84,7 +85,8 @@ type TPendingClose = TRelayCloseInput & {
 };
 
 export const createRelayDropTracker = (): TRelayDropTracker => {
-  let hasOpened = false;
+  /** The last socket that opened ended in a drop, and none has opened since. */
+  let dropped = false;
   let openedAt: number | null = null;
   let reconnectStamps: number[] = [];
   let heartbeatSilent = false;
@@ -110,13 +112,13 @@ export const createRelayDropTracker = (): TRelayDropTracker => {
 
   return {
     noteOpen: (now) => {
-      if (hasOpened) {
+      if (dropped) {
         reconnectStamps.push(now);
         if (reconnectStamps.length > MAX_RECONNECT_STAMPS) {
           reconnectStamps = reconnectStamps.slice(-MAX_RECONNECT_STAMPS);
         }
       }
-      hasOpened = true;
+      dropped = false;
       openedAt = now;
       // A failed dial's error belongs to that dial, not to this socket.
       clearTrigger();
@@ -148,6 +150,7 @@ export const createRelayDropTracker = (): TRelayDropTracker => {
           : "close";
       const cleanCode = close.code === 1000 || close.code === 1001;
       if (trigger === "close" && cleanCode) return null;
+      dropped = true;
       return {
         ...(trigger === "close"
           ? { close_code: close.code, was_clean: close.wasClean }
@@ -179,7 +182,7 @@ export const createRelayDropTracker = (): TRelayDropTracker => {
       return count;
     },
     reset: () => {
-      hasOpened = false;
+      dropped = false;
       openedAt = null;
       reconnectStamps = [];
       clearTrigger();
