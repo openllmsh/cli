@@ -131,6 +131,7 @@ const defaultRun: TAgyRun = async (args) => {
     stderr: "pipe",
   });
   const stream = proc.stdout as ReadableStream<Uint8Array>;
+  const errReader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
   // At the deadline, or once agy waits for a sign-in that cannot happen
   // here: SIGKILL (agy can ignore SIGTERM), cancel the stdout read, and stop
   // waiting shortly after — a child it left behind may hold the pipe open
@@ -148,13 +149,14 @@ const defaultRun: TAgyRun = async (args) => {
         /* already gone */
       }
       void stream.cancel().catch(() => {});
+      void errReader.cancel().catch(() => {});
       setTimeout(() => resolve("stopped"), AGY_KILL_DRAIN_MS).unref?.();
     };
   });
   const timer = setTimeout(() => stop(), args.timeoutMs);
   // Drained to its end either way, so a chatty agy never blocks on the pipe.
   void (async (): Promise<void> => {
-    const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
+    const reader = errReader;
     const decoder = new TextDecoder();
     let tail = "";
     let seen = false;

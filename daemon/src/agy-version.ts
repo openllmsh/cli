@@ -11,8 +11,10 @@ import { join } from "node:path";
 /** The oldest usable `agy`: 1.5.0 added the built-in ACP server (`agy acp`,
  *  the daemon's image / tool / fallback transport), and 1.5.1 offers every
  *  model the account has to every ACP client (1.5.0 limited non-Gemini
- *  models to a fixed list of editors; the daemon is not one). */
-export const AGY_MIN_VERSION: readonly [number, number, number] = [1, 5, 1];
+ *  models to a fixed list of editors; the daemon is not one). The floor is
+ *  1.5.30: the oldest build seen to take the global `--log-file` flag, which
+ *  every one-shot run passes (`delegation/antigravity-cli.ts`). */
+export const AGY_MIN_VERSION: readonly [number, number, number] = [1, 5, 30];
 
 /** The whole `agy --version` output: one version, optionally prefixed. */
 const VERSION_SHAPE =
