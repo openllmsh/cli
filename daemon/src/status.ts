@@ -695,11 +695,16 @@ const rememberConnection = (
     // next connected tick would look like a login rising edge.
     !(conn.status === "signed_out" && raw.status === "connected")
   ) {
-    // Signed out → connected is a sign-in by any path: the `auth` marks a
-    // signed-out walk left (#640) would otherwise read "Authorization
+    // Not connected → connected is a sign-in by any path (a missing login
+    // reads `disconnected`, an explicit logout `signed_out`): the `auth` marks
+    // a signed-out walk left (#640) would otherwise read "Authorization
     // rejected" and skip the hop until they expire.
     const previous = daemonStatusState().lastKnownConnections.get(slug);
-    if (conn.status === "connected" && previous?.status === "signed_out") {
+    if (
+      conn.status === "connected" &&
+      previous !== undefined &&
+      previous.status !== "connected"
+    ) {
       clearAuthCooldowns(slug);
     }
     rememberLastKnownConnection(conn);
