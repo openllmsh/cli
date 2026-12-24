@@ -87,6 +87,11 @@ import {
   withoutCommandReplayContext,
 } from "./op-context";
 import { noteConnectionsForQuota } from "./quota-status-notify";
+import type { TRelayDrop } from "./relay-drop-tracker";
+import {
+  classifyRelaySocketError,
+  createRelayDropTracker,
+} from "./relay-drop-tracker";
 import {
   configureRtcClient,
   handleRtcAnswer,
@@ -539,8 +544,13 @@ let hasConnected = false;
  *  fresh (paired with the `reconnected` line). */
 let lastErrorReason = "";
 let lastCloseLine = "";
+/** Socket uptime, close/error trigger and reconnect rate for the doctor
+ *  report (#881). */
+const relayDrops = createRelayDropTracker();
 
-/** Retryable socket errors stay local at debug, once per reason. */
+/** Retryable socket errors stay local at debug, once per reason. Only the
+ *  closed classifier leaves the machine, on the drop report the matching
+ *  close settles into ({@link reportRelayDrop}). */
 export const handleControlChannelSocketError = (
   ev: {
     readonly message?: unknown;
@@ -551,6 +561,7 @@ export const handleControlChannelSocketError = (
     (typeof ev?.message === "string" && ev.message) ||
     (ev?.error instanceof Error && ev.error.message) ||
     "unknown";
+  relayDrops.noteError(classifyRelaySocketError(reason));
   if (reason !== lastErrorReason) {
     lastErrorReason = reason;
     logDebug("control-channel", `socket error: ${reason} (reconnecting)`);
@@ -568,6 +579,56 @@ const reportControlChannelRepeat = (
   });
 };
 
+/** An unclean close of an OPEN relay socket: a debounced doctor observation
+ *  with the close code, uptime, reconnect rate, trigger and error class.
+ *  Never raw error text. */
+export const reportRelayDrop = (drop: TRelayDrop): void => {
+  const repeatCount = takeRepeatWindow("control-channel:drop");
+  if (repeatCount === null) return;
+  logInfo(
+    "control-channel",
+    safeDiagnosticMessage`The relay connection dropped.`,
+    {
+      ...(drop.close_code !== undefined
+        ? { code: drop.close_code, wasClean: drop.was_clean }
+        : {}),
+      uptimeMs: drop.socket_uptime_ms,
+      reconnectsLast10m: drop.reconnects_last_10m,
+      trigger: drop.trigger,
+      ...(drop.error_class !== undefined
+        ? { errorClass: drop.error_class }
+        : {}),
+    },
+    {
+      timings: {
+        ...(drop.close_code !== undefined
+          ? { close_code: drop.close_code }
+          : {}),
+        ...(drop.was_clean !== undefined ? { was_clean: drop.was_clean } : {}),
+        socket_uptime_ms: drop.socket_uptime_ms,
+        reconnects_last_10m: drop.reconnects_last_10m,
+        repeat_count: repeatCount,
+      },
+      transport_trigger: drop.trigger,
+      ...(drop.error_class !== undefined
+        ? { transport_error_class: drop.error_class }
+        : {}),
+    },
+  );
+};
+
+/** The link keeps reconnecting (once per window, see
+ *  `takeUnstable`): an unstable network (VPN, proxy, filter, Wi-Fi) shows up
+ *  as a `$exception`, not only in the local log. */
+export const reportRelayUnstable = (count: number): void => {
+  logWarn(
+    "control-channel",
+    safeDiagnosticMessage`The relay connection is unstable.`,
+    { reconnectsLast10m: count },
+    { timings: { reconnects_last_10m: count } },
+  );
+};
+
 export const handleControlChannelProtocolFailure = (): void => {
   reportControlChannelRepeat(
     "control-channel:protocol",
@@ -578,10 +639,25 @@ export const handleControlChannelProtocolFailure = (): void => {
 /** Heartbeat silence is a control-channel timeout, never provider-auth
  *  `liveness_degraded`. */
 export const handleControlChannelHeartbeatSilent = (): void => {
-  reportControlChannelRepeat(
-    "control-channel:transport",
-    safeDiagnosticMessage`The control connection failed unexpectedly.`,
-  );
+  const now = Date.now();
+  const repeatCount = takeRepeatWindow("control-channel:transport");
+  if (repeatCount !== null) {
+    const uptimeMs = relayDrops.currentUptimeMs(now);
+    logWarn(
+      "control-channel",
+      safeDiagnosticMessage`The control connection failed unexpectedly.`,
+      undefined,
+      {
+        timings: {
+          repeat_count: repeatCount,
+          reconnects_last_10m: relayDrops.reconnectsInWindow(now),
+          ...(uptimeMs !== undefined ? { socket_uptime_ms: uptimeMs } : {}),
+        },
+        transport_trigger: "heartbeat_silent",
+      },
+    );
+  }
+  relayDrops.noteHeartbeatSilent();
   logDebug(
     "control-channel",
     `no relay pong after ${MAX_MISSED_PONGS} missed heartbeats; forcing reconnect`,
@@ -1753,8 +1829,14 @@ export const startControlChannel = (options?: TControlChannelOptions): void => {
       "control-channel",
       hasConnected ? "reconnected over websocket" : "connected over websocket",
     );
+    const wasReconnect = hasConnected;
     hasConnected = true;
     supersedeBackoff.noteOpen(Date.now()); // starts the stability clock
+    relayDrops.noteOpen(Date.now());
+    if (wasReconnect) {
+      const unstable = relayDrops.takeUnstable(Date.now());
+      if (unstable !== null) reportRelayUnstable(unstable);
+    }
     lastErrorReason = ""; // recovered — let the next outage log fresh
     lastCloseLine = "";
     helloSent = false; // a fresh connection — nothing may precede ITS hello
@@ -1815,6 +1897,20 @@ export const startControlChannel = (options?: TControlChannelOptions): void => {
     heartbeat.stop(); // disarm until the next open re-starts it
     const closeReason = ev.reason ?? "";
     supersedeBackoff.noteClose(ev.code, closeReason, Date.now());
+    // partysocket fires an error's (synthetic) close BEFORE `onerror`: settle
+    // the drop a microtask later so it carries the error's classifier.
+    relayDrops.noteClose(
+      {
+        code: ev.code,
+        wasClean: ev.wasClean,
+        superseded: isSupersededClose(ev.code, closeReason),
+      },
+      Date.now(),
+    );
+    queueMicrotask(() => {
+      const drop = relayDrops.settleClose();
+      if (drop !== null) reportRelayDrop(drop);
+    });
     // `4000 superseded` = ANOTHER daemon connected with this same API key and
     // took the relay's one slot for it. Never a transient blip and never our
     // own reconnect (partysocket detaches the old socket's listeners before
@@ -1944,6 +2040,7 @@ export const stopControlChannel = async (): Promise<void> => {
   hasConnected = false;
   lastErrorReason = "";
   lastCloseLine = "";
+  relayDrops.reset();
   lastPresenceRefreshAt = 0;
   statusReadTail = Promise.resolve();
   listLocalReadTail = Promise.resolve();
