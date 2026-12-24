@@ -605,7 +605,7 @@ caller policy beats both. Explicit legacy `bridge`/`bridge-capture` selectors ke
 their historical dispatch, and explicit concrete vendor selections remain exact.
 The registry's `legacyBridgeVariant` freezes old-daemon projection independently
 of the current default. See [configuration examples](../../docs/proposals/active-sub-method.md)
-and the exploratory [benchmark](../../routing-variants-bench.md). Handrolled-first
+and the exploratory [benchmark](../../../docs/benchmarks/routing-variants-bench.md). Handrolled-first
 is a policy choice, not a claim that it won the Codex benchmark. Defaults require
 an updated daemon binary; older binaries retain their shipped defaults.
 
@@ -715,7 +715,7 @@ and no unsupported shape to refuse. All of the above is CONSTRUCTION/SHAPE
 proof against a local mock upstream — never proof under genuine
 authenticated inference, a different CLI version, or real network
 conditions. Subsequent live-authenticated text, caller-tool, tool-result and
-three-turn measurements are recorded in [routing-variants-bench.md](../../routing-variants-bench.md),
+three-turn measurements are recorded in [routing-variants-bench.md](../../../docs/benchmarks/routing-variants-bench.md),
 run `1790691747528`; those measurements, not the isolated construction proof,
 inform the new provider default.
 Capture turns force cold construction + full-history seed
