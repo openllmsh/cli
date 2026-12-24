@@ -3442,6 +3442,36 @@ const walkPlan = async (
         () => connectedByProvider.get(provider)?.signedOut === true,
       ),
     );
+  /** Every account's mark is an `auth` one, and a status read (once per walk)
+   *  says this device has no login for the hop. */
+  const isCooledBySignOut = async (
+    hop: THop,
+    accounts: readonly number[],
+  ): Promise<boolean> => {
+    if (
+      !isOAuthSlug(hop.provider) ||
+      !accounts.every(
+        (index) =>
+          runWithAccount(index, () =>
+            peekHopCooldown(hop.provider, hop.modelId),
+          )?.reason === "auth",
+      )
+    ) {
+      return false;
+    }
+    await Promise.all(
+      accounts.map((index) =>
+        runWithAccount(index, () =>
+          ensureLocalSubscription(
+            hop.provider,
+            connectedByProvider,
+            accountHashByProvider,
+          ),
+        ),
+      ),
+    );
+    return isSignedOutHere(hop.provider, accounts);
+  };
   // No local login and no fleet answer: where both auth gates (single- and
   // multi-account) land. Only a definite signed-out read with no other device
   // serving the provider is user-actionable (#640); a failed probe or a failed
@@ -4441,13 +4471,18 @@ const walkPlan = async (
     // limited, auth) is not dialled again from this box until its policy TTL
     // expires. Never applied to the FINAL hop (never-drop-all: the caller gets
     // the real upstream error, not a synthetic one).
+    // Nor to a hop cooled only because this device is signed out of it: that
+    // says nothing about the user's other devices, and one may have come
+    // online since. (The status read can clear the marks of a hop that has
+    // signed in again, so the cooldown is read once more after it.)
+    const accounts = subscriptionAccounts(hop.provider);
+    const cooling = (): boolean =>
+      allAccountsCoolingDown(hop.provider, hop.modelId, accounts);
     if (
       !finalHop &&
-      allAccountsCoolingDown(
-        hop.provider,
-        hop.modelId,
-        subscriptionAccounts(hop.provider),
-      )
+      cooling() &&
+      !(await isCooledBySignOut(hop, accounts)) &&
+      cooling()
     ) {
       if (isFleetTarget(hop) && isOAuthSlug(hop.provider)) {
         return fleetDecline(hop.provider, "cooling");
