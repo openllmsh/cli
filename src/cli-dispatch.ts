@@ -132,12 +132,10 @@ Print a completion script for a shell, or \`install\` to wire it into your
 rc (~/.zshrc, ~/.bashrc) / fish completions dir automatically.
 `;
 
-/** Per-client usage — shown for `openllm <client> -h`. */
+/** Per-client usage — shown for `openllm <client> -h` of a SESSION client.
+ *  Always-on clients print their own (`runRaycastCommand`, `runChatgptCommand`). */
 const clientUsage = (id: string): string => {
   const client = CLIENTS[id as keyof typeof CLIENTS];
-  if (client.mode === "always-on") {
-    return `usage: openllm ${id} [uninstall|status]\n\n${client.note}\n`;
-  }
   const dangerous =
     client.dangerousFlag !== undefined
       ? `  openllm -d ${id}    skip every approval prompt (${client.dangerousFlag})\n`
@@ -197,7 +195,13 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
     const client = CLIENTS[cmd];
     // ONLY a LEADING -h/--help is ours; anywhere else it belongs to the client
     // (`openllm claude --resume -h` must reach the client). `--` forwards it.
-    if (rest[0] === "-h" || rest[0] === "--help") {
+    // An always-on client (Raycast, ChatGPT) owns its help: its runner prints
+    // the full usage (verbs, the daemon's real port, when to re-run), which
+    // the registry note here can't carry.
+    if (
+      (rest[0] === "-h" || rest[0] === "--help") &&
+      client.mode !== "always-on"
+    ) {
       return usage(clientUsage(cmd), 0);
     }
     if (client.id === "hermes") {
