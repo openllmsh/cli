@@ -63,7 +63,7 @@ import { STATUS_CHECK_FAILED_DETAIL } from "./delegation/util";
 import { deviceSessionsReport } from "./device-anchor";
 import { getCliState } from "./device-state";
 import { daemonPort, hasApiKey } from "./env";
-import { authCooldownForProvider } from "./hop-cooldown";
+import { authCooldownForProvider, clearAuthCooldowns } from "./hop-cooldown";
 import { attachHostSignIn } from "./host-sign-in";
 import { hasIdentityConflict } from "./identity-state";
 import { daemonPublicKey } from "./keypair";
@@ -229,6 +229,7 @@ export const admitVerifiedLoginObservation = (flow: {
   if (live === null && providerSignedOutByUser(slug)) return false;
   const previous = daemonStatusState().lastKnownConnections.get(slug);
   daemonStatusState().signedOutByUser.delete(slug);
+  clearAuthCooldowns(slug);
   rememberLastKnownConnection({
     provider: slug,
     status: "connected",
@@ -694,6 +695,13 @@ const rememberConnection = (
     // next connected tick would look like a login rising edge.
     !(conn.status === "signed_out" && raw.status === "connected")
   ) {
+    // Signed out → connected is a sign-in by any path: the `auth` marks a
+    // signed-out walk left (#640) would otherwise read "Authorization
+    // rejected" and skip the hop until they expire.
+    const previous = daemonStatusState().lastKnownConnections.get(slug);
+    if (conn.status === "connected" && previous?.status === "signed_out") {
+      clearAuthCooldowns(slug);
+    }
     rememberLastKnownConnection(conn);
   }
 };

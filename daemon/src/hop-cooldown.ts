@@ -280,6 +280,16 @@ export const allAccountsCoolingDown = (
     runWithAccount(index, () => isHopCoolingDown(provider, modelId, now)),
   );
 
+/** Drop the ambient provider account's `auth` marks: a fresh sign-in makes
+ *  them stale (a signed-out miss, or a refused credential, no longer holds). */
+export const clearAuthCooldowns = (provider: string): void => {
+  const marks = daemonMarks();
+  const prefix = `${scopedSlug(provider)}|`;
+  for (const [k, mark] of [...marks.entries()]) {
+    if (k.startsWith(prefix) && mark.reason === "auth") marks.delete(k);
+  }
+};
+
 /** Drop every mark of the ambient provider account (account removal, before
  *  its index can be reused). */
 export const clearAccountCooldowns = (provider: string): void => {
