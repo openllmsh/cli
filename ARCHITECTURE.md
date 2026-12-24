@@ -45,11 +45,15 @@ packages/cli/
 ├── release-types.ts      # CLI_TARGETS (SSOT of buildable targets) + CLI_PRERELEASE_TARGETS
 │                         #   + cliTargetsForRelease + TCliRelease
 ├── index.ts              # barrel: manifest + release-types only (gateway reads the pin)
+├── npm/                  # @openllmsh/mcp: the npx launcher + MCP Registry entry (§4)
+├── skills/               # agent skills for the MCP tools: `npx skills add openllmsh/cli`
+├── .github/workflows/    # runs in the MIRROR only: npm-publish.yml (§4)
 ├── scripts/
 │   ├── compile.ts        # bun --compile --minify --bytecode for the channel's targets
 │   │                     #   (--targets subset) + gzip sidecars; bakes the
 │   │                     #   version + the daemon code fingerprint
 │   ├── daemon-fingerprint.ts # sha-256 over the daemon entry's bundled import closure
+│   ├── build-npm.ts · smoke-npm.mjs # stage + smoke-test @openllmsh/mcp (mirror CI)
 │   ├── dist.ts · dist-install.ts · dev-dist-run.ts # self-contained offline installers; sandboxed dev daemon
 │   └── generate-sdk.ts   # MONOREPO-ONLY: HttpApi → committed SDK artifacts
 └── src/
@@ -322,6 +326,11 @@ stdio marketplace channels.
 legacy and current protocol connections from the same server factory. Unlisted
 tools cannot be called; logs stay on stderr.
 
+**Without a usable key the server stays up** (`src/mcp/setup-required.ts`) and
+lists one tool, `openllm_setup_required`, that says how to sign in: an MCP
+client shows an exit only as "failed to connect". A malformed exported
+`OPENLLM_API_KEY` gets told to fix that key, since signing in can't.
+
 **Model discovery is subscription-first in MCP only.** `api_v1Models_list`
 lists direct subscription catalog cards first. Compact `provider/model` IDs
 classify as subscription only when `provider` is absent; explicit
@@ -446,6 +455,11 @@ See [`packages/release/commands/cli.ts`](../release/commands/cli.ts):
   manifest stamped, the trio re-pinned to `github:openllmsh/<pkg>#<tag>`, the
   generator-only `@openllm/schema` dropped → binary publish attaches to the
   mirror's tag.
+- npm: `@openllmsh/mcp` (`npm/`) is a dependency-free launcher that runs the
+  installed binary, or downloads the pinned one into `~/.openllm/mcp/<tag>/`
+  and checks its sha256. The mirror's `npm-publish.yml` builds it from
+  `manifest.ts` when a binary Release is published, so npm and the binary share
+  a version. Setup and pitfalls: `.claude/skills/sdk-npm-release/SKILL.md`.
 - Merge gate: the `cli-pins-match` job in
   `.github/workflows/release-guard.yml` (an empty pin fails — the binary
   carries the daemon every install runs). Parity test:

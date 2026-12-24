@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.openllmsh/openllm",
+  "title": "OpenLLM",
+  "description": "OpenLLM gateway tools, your subscription models and Marketplace integrations over stdio.",
+  "websiteUrl": "https://www.openllm.sh/mcp",
+  "repository": {
+    "url": "https://github.com/openllmsh/cli",
+    "source": "github"
+  },
+  "version": "0.0.0-dev",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@openllmsh/mcp",
+      "version": "0.0.0-dev",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "OPENLLM_API_KEY",
+          "description": "OpenLLM API key. Not needed after `npx -y @openllmsh/mcp login` or `openllm login` on this machine.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

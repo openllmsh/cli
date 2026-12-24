@@ -169,6 +169,17 @@ prefer them over metered API models. Aliases (`ultra`, `plus`, `lite`, your own)
 are fallback chains, not a promise that a subscription answers. The list does
 not check live reachability or remaining quota.
 
+Set it up in Claude Code, Codex, Cursor or VS Code with the guides at
+[openllm.sh/mcp](https://www.openllm.sh/mcp). Signed out, the server lists one
+tool, `openllm_setup_required`, that says how to sign in.
+
+[`skills/`](./skills) holds ten agent skills for these tools, such as a second
+opinion, a multi-model code review and image generation:
+
+```sh
+npx skills add openllmsh/cli
+```
+
 ### Memory hooks
 
 When the OpenLLM Memory integration is on, Claude Code and Grok Build sessions

@@ -1,0 +1,31 @@
+{
+  "name": "@openllmsh/mcp",
+  "version": "0.0.0-dev",
+  "description": "The OpenLLM MCP server for npx. Fetches the pinned, checksum-verified openllm binary and runs `openllm mcp` over stdio.",
+  "mcpName": "io.github.openllmsh/openllm",
+  "keywords": [
+    "openllm",
+    "mcp",
+    "model-context-protocol",
+    "llm",
+    "gateway"
+  ],
+  "homepage": "https://www.openllm.sh/mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/openllmsh/cli.git",
+    "directory": "npm"
+  },
+  "type": "module",
+  "bin": {
+    "openllm-mcp": "bin/openllm-mcp.mjs"
+  },
+  "files": [
+    "bin",
+    "lib"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "license": "BUSL-1.1"
+}
