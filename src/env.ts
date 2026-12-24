@@ -189,6 +189,11 @@ export const exportedApiKey = (): string | undefined => {
   return value !== undefined && value.trim().length > 0 ? value : undefined;
 };
 
+/** Started by the npm launcher (`packages/cli/npm`): `openllm` itself may not
+ *  be on PATH, so no message should tell the user to run it. */
+export const startedByNpx = (): boolean =>
+  process.env.OPENLLM_MCP_LAUNCHER === "npx";
+
 export type TCliConfig = {
   readonly gatewayUrl: string;
   /** Empty string when no key is configured — callers decide whether the

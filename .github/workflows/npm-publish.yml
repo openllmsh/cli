@@ -25,7 +25,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PACKAGE: "@openllmsh/mcp"
     steps:
@@ -77,17 +77,27 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The Release is created before its binaries finish uploading.
-      - name: Wait for the release binaries
+      # The Release is created before its binaries finish uploading, so wait for
+      # each one. Checking every digest here covers the platforms the smoke test
+      # below can't run.
+      - name: Check the release binaries against their pins
         if: steps.exists.outputs.published != 'true'
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          for target in $(node -p 'Object.keys(require(process.argv[1]).sha256).join(" ")' "$RUNNER_TEMP/npm/package/lib/pins.json"); do
-            curl -fsIL --retry 40 --retry-delay 15 --retry-all-errors -o /dev/null \
+          node -p 'Object.entries(require(process.argv[1]).sha256).map((pin) => pin.join(" ")).join("\n")' \
+            "$RUNNER_TEMP/npm/package/lib/pins.json" > "$RUNNER_TEMP/pins.txt"
+          while read -r target digest; do
+            curl -fsSL --retry 30 --retry-delay 15 --retry-all-errors -o "$RUNNER_TEMP/openllm.gz" \
               "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/openllm-${target}.gz"
-          done
+            actual="$(gunzip -c "$RUNNER_TEMP/openllm.gz" | sha256sum | cut -d ' ' -f 1)"
+            if [ "${actual}" != "${digest}" ]; then
+              echo "::error::${target}: the published binary does not match manifest.ts"
+              exit 1
+            fi
+            echo "${target} ok"
+          done < "$RUNNER_TEMP/pins.txt"
 
       # Start the packed tarball signed out, on a clean HOME. A bad download,
       # digest or server stops here, before npm.

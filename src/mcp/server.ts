@@ -26,7 +26,7 @@ import { requireCliApiKey } from "../onboarding";
 import { handleLocalAuthTool, localAuthToolDefs } from "./local-auth";
 import { connectUpstreams as connectUpstreamsWithStdio } from "./marketplace/upstream";
 import { transcribeAudio } from "./openllm/transcribe-audio";
-import { createSetupRequiredServer } from "./setup-required";
+import { createSetupRequiredServer, setupGuidance } from "./setup-required";
 
 export type { TMcpGroup } from "../commands";
 export { MCP_ONLY_GROUPS as MCP_GROUPS } from "../commands";
@@ -129,7 +129,7 @@ export const runMcpServer = async (
 
   const credential = await requireCliApiKey("machine");
   if (!credential.ok) {
-    process.stderr.write(credential.message);
+    process.stderr.write(`[openllm] ${setupGuidance()}\n`);
     // Stay up and explain: a client shows an exit only as "failed to connect".
     serveStdio(createSetupRequiredServer);
     return;

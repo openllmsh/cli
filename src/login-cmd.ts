@@ -67,6 +67,7 @@ import {
   cliConfig,
   cliEnvFile,
   sharedFileConfig,
+  startedByNpx,
 } from "./env";
 import { apiKeyShadowNote, defaultTerminal, saveEnvVars } from "./onboarding";
 import type { TCredentialGateTerminal } from "./runtime-contracts";
@@ -664,7 +665,11 @@ export const runLogin = async (
     );
     // The installer (--no-restart) prints its own summary and next step.
     if (signedIn?.ok === true && !parsed.noRestart)
-      io.terminal.write(loginNextStep(style));
+      io.terminal.write(
+        startedByNpx()
+          ? "  Now add OpenLLM to your MCP client, or reconnect it there.\n"
+          : loginNextStep(style),
+      );
   }
   const shadowNote = apiKeyShadowNote(trimmed);
   if (shadowNote !== null) io.terminal.write(shadowNote);

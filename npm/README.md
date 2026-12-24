@@ -8,7 +8,7 @@ Setup guides for Claude Code, Codex, Cursor and VS Code:
 
 ## Set up
 
-Sign in once, in a terminal. This also downloads the server (about 120 MB), so
+Sign in once, in a terminal. This also downloads the server (about 55 MB), so
 your client doesn't time out waiting for it:
 
 ```sh
@@ -36,8 +36,14 @@ to sign in.
 1. `OPENLLM_BIN`, when set.
 2. The one the [OpenLLM installer](https://www.openllm.sh/install) put in
    `~/.openllm/bin`.
-3. Otherwise the release pinned in this package, downloaded once into
-   `~/.openllm/mcp/` and checked against its SHA-256.
+3. Otherwise the release pinned in this package, downloaded into
+   `~/.openllm/mcp/` and checked against its SHA-256. After an update, the
+   release you already have keeps running while the new one downloads for the
+   next start.
+
+This package only runs the MCP server. To use your Claude, ChatGPT or other
+subscriptions through it, one of your computers needs the full
+[OpenLLM install](https://www.openllm.sh/install) running.
 
 ## Options
 

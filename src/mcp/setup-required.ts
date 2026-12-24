@@ -7,18 +7,13 @@
  */
 
 import { McpServer } from "@modelcontextprotocol/server";
-import { CLI_VERSION, exportedApiKey } from "../env";
+import { CLI_VERSION, exportedApiKey, startedByNpx } from "../env";
 import { invalidExportedKeyDiagnostic } from "../onboarding";
 
 export const SETUP_REQUIRED_TOOL = "openllm_setup_required";
 
-/** Set by the npm launcher (`packages/cli/npm`), whose binary is not on PATH. */
-const LAUNCHER_ENV = "OPENLLM_MCP_LAUNCHER";
-
 const loginCommand = (): string =>
-  process.env[LAUNCHER_ENV] === "npx"
-    ? "npx -y @openllmsh/mcp login"
-    : "openllm login";
+  startedByNpx() ? "npx -y @openllmsh/mcp login" : "openllm login";
 
 export const setupGuidance = (): string =>
   // An exported key outranks a saved one, so signing in can't fix a bad one.

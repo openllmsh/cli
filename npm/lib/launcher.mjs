@@ -22,6 +22,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -54,11 +55,26 @@ const isExecutable = (file) => {
   }
 };
 
-/** Drop binaries of other releases (~120 MB each), so updates don't pile up. */
-const pruneOtherReleases = (root, tag) => {
-  for (const entry of readdirSync(root))
-    if (entry !== tag)
-      rmSync(join(root, entry), { recursive: true, force: true });
+const binaryRoot = (home) => join(home, ".openllm", "mcp");
+
+/** Releases already downloaded, other than `tag`, newest download first. */
+const otherReleases = (root, tag) => {
+  let entries;
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return [];
+  }
+  return entries
+    .filter(
+      (entry) => entry !== tag && isExecutable(join(root, entry, "openllm")),
+    )
+    .map((entry) => ({
+      dir: join(root, entry),
+      at: statSync(join(root, entry, "openllm")).mtimeMs,
+    }))
+    .sort((x, y) => y.at - x.at)
+    .map(({ dir }) => dir);
 };
 
 /** Download, decompress and verify the pinned binary; returns its path.
@@ -80,12 +96,12 @@ export const ensureBinary = async ({
   const expected = pins.sha256[target];
   if (!expected)
     throw new Error(`release ${pins.tag} has no ${target} binary pinned`);
-  const root = join(home, ".openllm", "mcp");
+  const root = binaryRoot(home);
   const dir = join(root, pins.tag);
   const dest = join(dir, "openllm");
   if (isExecutable(dest)) return dest;
   log(
-    `[openllm-mcp] first run: downloading openllm ${pins.tag} (${target}), one time only...`,
+    `[openllm-mcp] downloading openllm ${pins.tag} (${target}), about 55 MB...`,
   );
   const res = await fetchImpl(assetUrl(pins, target), { redirect: "follow" });
   if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
@@ -103,11 +119,33 @@ export const ensureBinary = async ({
   } finally {
     rmSync(staged, { force: true });
   }
-  pruneOtherReleases(root, pins.tag);
+  // ~120 MB each. The newest other release stays: a running client may have
+  // started it, and two versions of this package can be in use side by side.
+  for (const old of otherReleases(root, pins.tag).slice(1))
+    rmSync(old, { recursive: true, force: true });
   return dest;
 };
 
-/** Which binary to run: env override, installed copy, or a pinned download. */
+/** The argument that makes this package only download its pinned binary. */
+const FETCH = "--fetch-binary";
+
+/** Download the pinned binary in a process that outlives this one. */
+const fetchInBackground = () => {
+  spawn(process.execPath, [process.argv[1], FETCH], {
+    detached: true,
+    stdio: "ignore",
+  })
+    .once("error", () => {})
+    .unref();
+};
+
+/**
+ * Which binary to run: env override, installed copy, or a pinned download.
+ *
+ * npx moves to a new version of this package by itself, and an MCP client
+ * gives a server only seconds to answer. So when an earlier release is already
+ * here, run that one now and download the new one for the next start.
+ */
 export const resolveBinary = async (opts = {}) => {
   const env = opts.env ?? process.env;
   const home = opts.home ?? homedir();
@@ -119,6 +157,13 @@ export const resolveBinary = async (opts = {}) => {
   }
   const installed = join(home, ".openllm", "bin", "openllm");
   if (isExecutable(installed)) return installed;
+  const root = binaryRoot(home);
+  const { tag } = opts.pins ?? readPins();
+  const [previous] = otherReleases(root, tag);
+  if (previous !== undefined && !isExecutable(join(root, tag, "openllm"))) {
+    (opts.background ?? fetchInBackground)();
+    return join(previous, "openllm");
+  }
   return ensureBinary({ ...opts, home });
 };
 
@@ -128,13 +173,25 @@ export const openllmArgs = (args) =>
 
 /** Run `openllm` for `args`; resolves with its exit code. */
 export const main = async (args, opts = {}) => {
+  if (args[0] === FETCH) {
+    await ensureBinary(opts);
+    return 0;
+  }
+  const env = opts.env ?? process.env;
   const bin = await resolveBinary(opts);
+  const downloaded = bin.startsWith(binaryRoot(opts.home ?? homedir()));
   return new Promise((resolve, reject) => {
     const child = spawn(bin, openllmArgs(args), {
       stdio: "inherit",
       // Read by the CLI's setup guidance, to name the sign-in command that
       // works here (`packages/cli/src/mcp/setup-required.ts`).
-      env: { ...(opts.env ?? process.env), OPENLLM_MCP_LAUNCHER: "npx" },
+      env: {
+        ...env,
+        OPENLLM_MCP_LAUNCHER: "npx",
+        // A downloaded binary stays the one whose digest was checked: this
+        // package's own version updates it, never the CLI's self-update.
+        ...(downloaded && { OPENLLM_NO_UPDATE_CHECK: "1" }),
+      },
     });
     const forward = (signal) => () => child.kill(signal);
     for (const signal of ["SIGINT", "SIGTERM"])
