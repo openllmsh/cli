@@ -54,6 +54,12 @@ type THopRef = { readonly provider: string; readonly modelId: string };
  */
 export type TLocalSubscriptionAuth = {
   readonly connected: boolean;
+  /**
+   * The status read definitely saw no login. False when connected, and when
+   * `connected: false` says nothing about the login: a timed-out or failed
+   * probe, an unreadable store, a missing CLI, a login still in progress.
+   */
+  readonly signedOut: boolean;
   readonly detail: string | null;
 };
 
@@ -83,6 +89,7 @@ export const ensureLocalSubscription = async (
   if (status === null) {
     const miss: TLocalSubscriptionAuth = {
       connected: false,
+      signedOut: false,
       detail: `${provider} is not a local subscription provider`,
     };
     connectedByProvider.set(provider, miss);
@@ -92,6 +99,10 @@ export const ensureLocalSubscription = async (
   const normalized = normalizeProviderConnection(status);
   const result: TLocalSubscriptionAuth = {
     connected: normalized.serviceable,
+    signedOut:
+      !normalized.pending &&
+      (normalized.observation === "signed_out" ||
+        normalized.observation === "disconnected"),
     detail: normalized.serviceable
       ? null
       : (status.detail ?? `${provider} not signed in on this device`),

@@ -125,7 +125,7 @@ export const resolveAntigravityCli = (
   home: string = homedir(),
   versionOf: (path: string) => string | null | undefined = peekCliVersion,
 ): string | null => {
-  // An executable FILE, not known to be older than 1.5.1 (`agy acp`, every
+  // An executable FILE, not known to be older than the minimum (`agy acp`, every
   // model): a file that can't run, or a build READ as older, must not take the
   // route (and Connect). The version comes from the background cache — never a
   // blocking `agy --version` here; a read still pending or that timed out is

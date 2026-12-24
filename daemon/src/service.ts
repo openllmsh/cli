@@ -28,6 +28,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -208,6 +209,51 @@ export const migrateLegacyInstall = (
   }
 };
 
+const BACKGROUND_PROCESS_TYPE =
+  /(<key>ProcessType<\/key>\s*<string>)Background(<\/string>)/;
+
+/**
+ * Boot migration for #460: installs registered before it run the LaunchAgent
+ * as `ProcessType Background`, which macOS throttles. Auto-update only
+ * kickstarts, and launchd keeps the definition it loaded, so the file is
+ * rewritten here without a reload; the next bootstrap (login or
+ * `openllm start`) runs the daemon as Standard. Only a plist that runs this
+ * state dir's binary is ours to rewrite, as in {@link migrateLegacyInstall}.
+ * Nobody asked for this write, so it changes that one value and keeps any hand
+ * edits, and it renames into place: a truncated plist would leave the user
+ * with no daemon at the next login.
+ */
+export const migrateBackgroundLaunchAgent = (
+  opts: {
+    readonly compiled?: boolean;
+    readonly platform?: NodeJS.Platform;
+    readonly unitFile?: string;
+  } = {},
+): void => {
+  if (!(opts.compiled ?? DAEMON_VERSION !== "0.0.0-dev")) return;
+  if ((opts.platform ?? process.platform) !== "darwin") return;
+  let temp: string | null = null;
+  try {
+    const link = opts.unitFile ?? plistPath();
+    if (!existsSync(link)) return;
+    const unit = realpathSync(link);
+    const current = readFileSync(unit, "utf8");
+    if (!current.includes(`<string>${managedBinPath()}</string>`)) return;
+    if (!BACKGROUND_PROCESS_TYPE.test(current)) return;
+    // Not `.plist`: launchd loads every plist it finds in this directory.
+    temp = `${unit}.${process.pid}.tmp`;
+    writeFileSync(
+      temp,
+      current.replace(BACKGROUND_PROCESS_TYPE, "$1Standard$2"),
+      { mode: statSync(unit).mode & 0o777 },
+    );
+    renameSync(temp, unit);
+  } catch {
+    // best-effort: `openllm start` writes a current plist too
+    if (temp !== null) rmSync(temp, { force: true });
+  }
+};
+
 /** Current numeric user id as a string. */
 const uid = (): number => (process.getuid ? process.getuid() : 0);
 /** macOS launchctl GUI domain for this user. */
@@ -363,7 +409,9 @@ export const renderPlist = (binPath: string): string => {
        has no exponential ramp or start-limit, so a higher floor is the only
        native throttle on a crash loop; the hard ceiling is boot-guard.ts. -->
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>ProcessType</key><string>Background</string>
+  <!-- The daemon answers user requests (inference, sessions) at interactive
+       latency. Background would clamp it to background QoS and starve it. -->
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardOutPath</key><string>${out}</string>
   <key>StandardErrorPath</key><string>${err}</string>
 </dict>
@@ -776,7 +824,8 @@ const probeHealth = async (port: number): Promise<TDaemonHealth | null> => {
 const rejectSourceServiceRegistration = (): never => {
   process.stderr.write(
     "refusing to register a service from a source run.\n" +
-      "Build + install the compiled binary first: bun run daemon:dist && bun run daemon:dist:install\n",
+      "Build + install the compiled binary first: bun run daemon:dist && bun run daemon:dist:install\n" +
+      "Outside the monorepo, compile with a version: https://github.com/openllmsh/cli#run-a-source-build-as-your-daemon\n",
   );
   process.exit(2);
 };

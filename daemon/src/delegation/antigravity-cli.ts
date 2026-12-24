@@ -9,6 +9,8 @@
  *   usage      — `agy -p "/usage" --output-format json`: print mode answers
  *                read-only slash commands without a model call (agy changelog).
  *   models     — `agy models`: one `id<TAB>name` row per model.
+ *   refused    — a failed run whose own log (`--log-file`, in the run's
+ *                scratch dir) shows Google refusing the stored sign-in.
  *
  * Every spawn runs under the isolated HOME with the keychain gate `present`
  * and the daemon sandbox wrap, like inference (`antigravity-headless.ts`).
@@ -18,10 +20,7 @@ import { rmSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type {
-  TProviderUsageSnapshot,
-  TProviderUsageWindow,
-} from "@openllmsh/sdk/protocol";
+import type { TProviderUsageSnapshot } from "@openllmsh/sdk/protocol";
 import { logError } from "../logger";
 import { antigravitySpawnEnv } from "../native-runtime/antigravity-env";
 import { sandboxSpawnArgs } from "../sandbox/exec";
@@ -36,11 +35,13 @@ import {
 } from "./antigravity-usage";
 import {
   beginAgyVerificationRun,
+  noteAgySignedOut,
   noteAgyVerification,
 } from "./antigravity-verification";
 import type { TStoreRead } from "./util";
 import {
   ensureKeychainReady,
+  ensureNoBrowserShimDir,
   findKeychainServices,
   observeKeychainReady,
 } from "./util";
@@ -98,32 +99,81 @@ export type TAgyRun = (args: {
   readonly timeoutMs: number;
 }) => Promise<{ readonly code: number | null; readonly stdout: string }>;
 
+/**
+ * Print mode's notice that it is starting an interactive sign-in: agy writes
+ * "Authentication required. Please visit the URL to log in" to stderr and
+ * waits (60 s and more) for a sign-in nobody can give it here. It does so
+ * whenever its silent sign-in fails — Google refused the stored sign-in, OR
+ * Google could not be reached to refresh it, OR agy could not read it at all
+ * (agy 1.5.24 – 1.6.1). So the notice only stops the wait early; whether the
+ * sign-in itself was refused is read off the run's log
+ * ({@link agySignInRefused}).
+ *
+ * Anchored to the whole sentence: the bare phrase can appear in anything
+ * else agy prints (an MCP server's own sign-in, say).
+ */
+const AGY_AUTH_REQUIRED_RE =
+  /Authentication required\. Please visit the URL to log in/;
+
+/** How much of stderr's end is carried over, for a marker split across
+ *  chunks: longer than the marker sentence. */
+const AGY_STDERR_TAIL_CHARS = 256;
+
 const defaultRun: TAgyRun = async (args) => {
   const proc = Bun.spawn([...args.argv], {
     cwd: args.cwd,
     env: args.env,
     stdin: "ignore",
     stdout: "pipe",
-    // Native stderr is not a safe diagnostic channel (may carry secrets).
-    stderr: "ignore",
+    // Native stderr is not a safe diagnostic channel (may carry secrets, and
+    // here Google's sign-in link): it is only tested against the fixed
+    // sign-in notice below — never returned, stored or logged.
+    stderr: "pipe",
   });
-  // At the deadline: SIGKILL (agy can ignore SIGTERM), cancel the stdout
-  // read, and stop waiting shortly after — a child it left behind may hold
-  // the pipe open even after agy itself exits. The deadline stays armed
-  // until BOTH the exit and the read are done.
   const stream = proc.stdout as ReadableStream<Uint8Array>;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(() => {
+  const errReader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
+  // At the deadline, or once agy waits for a sign-in that cannot happen
+  // here: SIGKILL (agy can ignore SIGTERM), cancel the stdout read, and stop
+  // waiting shortly after — a child it left behind may hold the pipe open
+  // even after agy itself exits. The deadline stays armed until BOTH the
+  // exit and the read are done.
+  let stop: () => void = () => {};
+  const stopped = new Promise<"stopped">((resolve) => {
+    let once = false;
+    stop = (): void => {
+      if (once) return;
+      once = true;
       try {
         proc.kill("SIGKILL");
       } catch {
         /* already gone */
       }
       void stream.cancel().catch(() => {});
-      setTimeout(() => resolve("timeout"), AGY_KILL_DRAIN_MS).unref?.();
-    }, args.timeoutMs);
+      void errReader.cancel().catch(() => {});
+      setTimeout(() => resolve("stopped"), AGY_KILL_DRAIN_MS).unref?.();
+    };
   });
+  const timer = setTimeout(() => stop(), args.timeoutMs);
+  // Drained to its end either way, so a chatty agy never blocks on the pipe.
+  void (async (): Promise<void> => {
+    const reader = errReader;
+    const decoder = new TextDecoder();
+    let tail = "";
+    let seen = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      if (seen) continue;
+      // Match before cutting: one chunk can hold the notice and then far
+      // more text than the tail keeps (Google's sign-in link follows it).
+      const text = tail + decoder.decode(value, { stream: true });
+      if (AGY_AUTH_REQUIRED_RE.test(text)) {
+        seen = true;
+        stop();
+      }
+      tail = text.slice(-AGY_STDERR_TAIL_CHARS);
+    }
+  })().catch(() => {});
   const read = (async (): Promise<{
     readonly code: number | null;
     readonly stdout: string;
@@ -132,17 +182,67 @@ const defaultRun: TAgyRun = async (args) => {
     return { code: await proc.exited, stdout };
   })();
   try {
-    const result = await Promise.race([read, deadline]);
-    return result === "timeout" ? { code: null, stdout: "" } : result;
+    const result = await Promise.race([read, stopped]);
+    return result === "stopped" ? { code: null, stdout: "" } : result;
   } catch {
-    // A read cancelled by the deadline: a timed-out command.
+    // A read cancelled by the stop: a run that did not answer.
     return { code: null, stdout: "" };
   } finally {
     clearTimeout(timer);
   }
 };
 
-/** After a deadline kill, how long stdout may take to close. */
+/**
+ * Google refusing the stored sign-in, in agy's log of one run (agy 1.6.1,
+ * observed 2026-12-21; 1.5.30 logs the same refresh lines):
+ *
+ *   keyringAuth: saved token invalid: oauth2: "invalid_grant" "Bad Request"
+ *     — the expired access token's refresh was refused at Google's token
+ *       endpoint (print mode then shows the sign-in notice);
+ *   Print mode: eligibility check failed: Eligibility check failed: Post
+ *   "…loadCodeAssist": oauth2: "invalid_grant" "Bad Request"
+ *   oauthTransport: token refresh after HTTP 401 failed: oauth2: "invalid_grant" …
+ *     — the same refusal met by an access token not yet expired.
+ *
+ * `invalid_grant` is Google's own answer that the grant is gone (revoked,
+ * expired, password changed). Nothing else counts: a refresh that could not
+ * reach Google logs "token refresh failed due to network error" /
+ * "token validation failed due to network error (token may still be valid)",
+ * a sign-in agy could not read logs no stored token at all, and a Google
+ * error that is not `invalid_grant` says nothing about the grant — each is a
+ * plain failure, and the sign-in stands. Anchored to the sign-in's own log
+ * lines: another part of agy (an MCP server's OAuth, say) can log an
+ * `invalid_grant` of its own, which is not this.
+ */
+const AGY_SIGN_IN_REFUSED_RE =
+  /(?:keyringAuth: saved token invalid|Print mode: eligibility check failed|oauthTransport: token refresh after HTTP 401 failed): [^\n]*"invalid_grant"/;
+
+/** Did Google refuse the stored sign-in, as agy logged one run? */
+export const agySignInRefused = (log: string): boolean =>
+  AGY_SIGN_IN_REFUSED_RE.test(log);
+
+/** The run's own log, inside its scratch dir (removed with it). */
+const AGY_RUN_LOG = "agy.log";
+
+/** At most this much of a run's log is read: agy logs its sign-in within
+ *  the first few hundred lines. A refusal further in is not seen, which only
+ *  leaves the sign-in standing. */
+const AGY_RUN_LOG_READ_BYTES = 1024 * 1024;
+
+/** agy's log can carry account details (email, project): it is only tested
+ *  against {@link AGY_SIGN_IN_REFUSED_RE} — never returned, stored or logged. */
+const agyRunRefused = async (logPath: string): Promise<boolean> => {
+  try {
+    const log = await Bun.file(logPath).slice(0, AGY_RUN_LOG_READ_BYTES).text();
+    return agySignInRefused(log);
+  } catch {
+    // No log (agy never started, or could not write it): nothing refused.
+    return false;
+  }
+};
+
+/** After a kill (deadline or sign-in notice), how long stdout may take to
+ *  close. */
 const AGY_KILL_DRAIN_MS = 1_000;
 
 export type TAgyCliDeps = {
@@ -164,7 +264,9 @@ type TRunOutcome =
       readonly reason: string;
       /** What agy printed before failing (its error may say why). */
       readonly stdout?: string;
-    };
+    }
+  /** Google refused the stored sign-in ({@link agySignInRefused}). */
+  | { readonly kind: "signed_out" };
 
 const runAgy = async (
   deps: TAgyCliDeps,
@@ -190,19 +292,31 @@ const runAgy = async (
     return { kind: "unavailable", reason: "scratch dir unavailable" };
   }
   try {
+    const env = antigravitySpawnEnv(deps.env);
+    // An agy whose silent sign-in fails starts an interactive one, which
+    // must not open a tab in this machine's browser.
+    const shimDir = await ensureNoBrowserShimDir();
+    if (shimDir !== null) {
+      env.PATH = `${shimDir}:${env.PATH ?? process.env.PATH ?? ""}`;
+    }
+    const logPath = join(cwd, AGY_RUN_LOG);
     const result = await (deps.run ?? defaultRun)({
-      argv: wrap([deps.bin, ...args]),
-      env: antigravitySpawnEnv(deps.env),
+      // A global flag, so it goes before the command (`agy models` takes
+      // no flags of its own).
+      argv: wrap([deps.bin, "--log-file", logPath, ...args]),
+      env,
       cwd,
       timeoutMs: deps.timeoutMs ?? AGY_COMMAND_TIMEOUT_MS,
     });
-    return result.code === 0
-      ? { kind: "ok", stdout: result.stdout }
-      : {
-          kind: "unavailable",
-          reason: `agy exited ${result.code ?? "?"}`,
-          stdout: result.stdout,
-        };
+    if (result.code === 0) return { kind: "ok", stdout: result.stdout };
+    // Only Google's own refusal, as agy logged this run, ends the sign-in;
+    // every other failure (Google unreachable included) is a plain one.
+    if (await agyRunRefused(logPath)) return { kind: "signed_out" };
+    return {
+      kind: "unavailable",
+      reason: `agy exited ${result.code ?? "?"}`,
+      stdout: result.stdout,
+    };
   } catch {
     // A runner that throws (spawn failure, timeout) is "unavailable" like
     // every other failure here — never a rejected usage / models read.
@@ -298,6 +412,10 @@ export const agyVerifyUrlOf = (stdout: string): string | null => {
 export type TAgyEligibility =
   | { readonly kind: "eligible"; readonly stdout: string }
   | { readonly kind: "verify"; readonly url: string }
+  /** Google refused the stored sign-in (ended or revoked): the only answer
+   *  that lets Connect replace it. */
+  | { readonly kind: "signed_out" }
+  /** Nothing either way — Google unreachable included: the sign-in stands. */
   | { readonly kind: "unknown" };
 
 /**
@@ -314,6 +432,10 @@ export const readAgyEligibility = async (
   if (out.kind === "ok") {
     noteAgyVerification(false, token);
     return { kind: "eligible", stdout: out.stdout };
+  }
+  if (out.kind === "signed_out") {
+    noteAgySignedOut(token);
+    return { kind: "signed_out" };
   }
   const url = agyVerifyUrlOf(out.stdout ?? "");
   if (url === null) return { kind: "unknown" };
@@ -333,6 +455,17 @@ export const readAgyUsage = async (
     return {
       kind: "unavailable",
       reason: AGY_VERIFY_USAGE_REASON,
+      link: ANTIGRAVITY_PLANS_URL,
+    };
+  }
+  // Google refused the sign-in: the wire code, so the row says to sign in
+  // again rather than "could not be refreshed"; status reports the provider
+  // disconnected. A refresh that could not reach Google is the plain failure
+  // below.
+  if (standing.kind === "signed_out") {
+    return {
+      kind: "unavailable",
+      reason: "authorization_failed",
       link: ANTIGRAVITY_PLANS_URL,
     };
   }
@@ -373,6 +506,10 @@ export const readAgyModels = async (
 ): Promise<ReadonlyArray<TAgyModelRow> | null> => {
   const token = beginAgyVerificationRun();
   const out = await runAgy(deps, ["models"]);
+  if (out.kind === "signed_out") {
+    noteAgySignedOut(token);
+    return null;
+  }
   if (out.kind !== "ok") {
     if (agyVerifyUrlOf(out.stdout ?? "") !== null) {
       noteAgyVerification(true, token);

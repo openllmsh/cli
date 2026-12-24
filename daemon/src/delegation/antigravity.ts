@@ -72,7 +72,9 @@ import type { TAgyLogin } from "./antigravity-cli-login";
 import { startAgyLogin } from "./antigravity-cli-login";
 import { ANTIGRAVITY_PLANS_URL } from "./antigravity-usage";
 import {
+  agySessionLost,
   agyVerificationRequired,
+  claimAgySessionRecheck,
   resetAgyVerification,
 } from "./antigravity-verification";
 import { loginWiring } from "./delegate-shared";
@@ -189,9 +191,12 @@ const agyDeps = (bin: string): TAgyCliDeps => ({
 });
 
 /** Signed in through `agy` (metadata only). A leftover credential with no
- *  `agy` installed does not count. */
+ *  `agy` installed does not count, and neither does one Google refused
+ *  (ended or revoked: `agySessionLost`). */
 const signedIn = async (): Promise<boolean> =>
-  resolveAntigravityCli() !== null && (await agyCliSignedIn(agyHome()));
+  resolveAntigravityCli() !== null &&
+  !agySessionLost() &&
+  (await agyCliSignedIn(agyHome()));
 
 /** `agy models` captured at sign-in, kept beside `agy`'s own state so the
  *  list survives a daemon restart without another `agy` launch. Not a token. */
@@ -383,6 +388,8 @@ const connect = (): Promise<TConnectResult> =>
         connected: async (): Promise<boolean> => {
           // Held for verification: Connect runs the verify step instead.
           if (agyVerificationRequired()) return false;
+          // Google refused the local sign-in: Connect checks it again below.
+          if (agySessionLost()) return false;
           const yes = await agyCliSignedIn(agyHome());
           const agyBin = resolveAntigravityCli();
           if (yes && agyBin !== null && readAgyModelsFile() === null) {
@@ -423,12 +430,51 @@ const connect = (): Promise<TConnectResult> =>
         wiring.slot.end(flow.flowId);
         return { connected: false, detail: message };
       }
+      // The sign-in is marked ended. Nothing is cleared on the mark alone:
+      // agy is asked once more, now, and only Google refusing the sign-in
+      // again (`invalid_grant` in that run's log) lets this Connect replace
+      // the stored sign-in. An answer from Google clears the mark and the
+      // account stands; no answer (Google unreachable) changes nothing.
+      let started = false;
+      let endedConfirmed = false;
+      if (agySessionLost()) {
+        emitLoginStarted(flow);
+        started = true;
+        const standing = await readAgyEligibility(agyDeps(agyBin));
+        if (wiring.slot.wasCancelled()) {
+          wiring.slot.end(flow.flowId);
+          return { connected: false, detail: "sign-in cancelled" };
+        }
+        if (standing.kind === "unknown") {
+          const message =
+            "Couldn't check the Google Antigravity sign-in. Try again.";
+          finalizeLoginTerminal({
+            flow,
+            event: {
+              kind: "failed",
+              code: "prompt_timeout",
+              message,
+              retryable: true,
+            },
+            provider: PROVIDER,
+            clearPending: true,
+          });
+          wiring.slot.end(flow.flowId);
+          return { connected: false, detail: message };
+        }
+        endedConfirmed = standing.kind === "signed_out";
+      }
       // Already signed in (Connect only gets here for a held account): no new
       // sign-in, only Google's verification.
-      if (await signedIn()) {
-        emitLoginStarted(flow);
+      if (!endedConfirmed && (await signedIn())) {
+        if (!started) emitLoginStarted(flow);
+        started = true;
         const standing = await readAgyEligibility(agyDeps(agyBin));
-        if (standing.kind !== "verify" || wiring.slot.wasCancelled()) {
+        // Google refused the sign-in (status had not learned of it yet):
+        // this Connect signs in afresh, below.
+        if (standing.kind === "signed_out" && !wiring.slot.wasCancelled()) {
+          endedConfirmed = true;
+        } else if (standing.kind !== "verify" || wiring.slot.wasCancelled()) {
           // Through (or nothing to tell): the account stands as it is. The
           // check itself clears the hold, and only when agy got through: an
           // unknown answer leaves a held account held.
@@ -451,30 +497,54 @@ const connect = (): Promise<TConnectResult> =>
           }
           wiring.slot.end(flow.flowId);
           return { connected: true, detail: wiring.connectedDetail };
+        } else {
+          void awaitAgyVerification(flow, agyBin, standing)
+            .then(async (outcome): Promise<void> => {
+              if (outcome !== "eligible") {
+                finishUnverified(flow, outcome);
+                return;
+              }
+              if (readAgyModelsFile() === null) await captureAgyModels(agyBin);
+              if (wiring.slot.wasCancelled()) return;
+              finalizeLoginTerminal({
+                flow,
+                event: { kind: "succeeded" },
+                provider: PROVIDER,
+                clearPending: true,
+              });
+            })
+            .catch((error: unknown) => logError("antigravity-connect", error))
+            .finally(() => wiring.slot.end(flow.flowId));
+          return {
+            connected: false,
+            pending: true,
+            detail:
+              "Google needs you to verify this account: open the link, finish verifying, and this updates on its own.",
+          };
         }
-        void awaitAgyVerification(flow, agyBin, standing)
-          .then(async (outcome): Promise<void> => {
-            if (outcome !== "eligible") {
-              finishUnverified(flow, outcome);
-              return;
-            }
-            if (readAgyModelsFile() === null) await captureAgyModels(agyBin);
-            if (wiring.slot.wasCancelled()) return;
-            finalizeLoginTerminal({
-              flow,
-              event: { kind: "succeeded" },
-              provider: PROVIDER,
-              clearPending: true,
-            });
-          })
-          .catch((error: unknown) => logError("antigravity-connect", error))
-          .finally(() => wiring.slot.end(flow.flowId));
-        return {
-          connected: false,
-          pending: true,
-          detail:
-            "Google needs you to verify this account: open the link, finish verifying, and this updates on its own.",
-        };
+      }
+      // A sign-in Google refused is still in agy's store, where the login
+      // screen (and the metadata check that settles it) would take it for a
+      // live one: clear it so this Connect is a real sign-in. Only ever on
+      // that refusal, seen by this Connect's own check above.
+      if (endedConfirmed) {
+        const removed = await removeAgySignIn(home).catch(
+          (error: unknown): boolean => {
+            logError("antigravity-connect", error);
+            return false;
+          },
+        );
+        if (!removed) {
+          const message =
+            "Couldn't clear the ended Google Antigravity sign-in. Try again.";
+          emitLoginFailed(flow, {
+            code: "spawn_denied",
+            message,
+            retryable: true,
+          });
+          wiring.slot.end(flow.flowId);
+          return { connected: false, detail: message };
+        }
       }
       let scratch: string;
       try {
@@ -523,7 +593,7 @@ const connect = (): Promise<TConnectResult> =>
         return { connected: false, detail: "sign-in cancelled" };
       }
       activeAgyLogin.set(login);
-      emitLoginStarted(flow);
+      if (!started) emitLoginStarted(flow);
 
       // Settle the attempt when the screen finishes, whichever way.
       const settled = login.done.then(async (outcome): Promise<boolean> => {
@@ -665,6 +735,15 @@ export const antigravityDelegate: TProviderDelegate = {
     const { installed, version } = await installState();
     const connected = installed && (await signedIn());
     const signingIn = wiring.slot.inFlight();
+    // A provider marked "sign-in ended" is no longer read for usage, so
+    // nothing else would ever ask agy again: one check per recheck window
+    // lets a sign-in that works again (or a wrong mark) clear itself.
+    const recheckBin = signingIn ? null : resolveAntigravityCli();
+    if (recheckBin !== null && claimAgySessionRecheck()) {
+      void readAgyEligibility(agyDeps(recheckBin)).catch((error: unknown) =>
+        logError("antigravity-status", error),
+      );
+    }
     if (connected && !signingIn) clearPendingAuth(PROVIDER);
     const pending = connected && !signingIn ? null : getPendingAuth(PROVIDER);
     return {
@@ -712,9 +791,11 @@ export const antigravityDelegate: TProviderDelegate = {
             detail:
               pending !== null
                 ? pendingAuthDetail(pending)
-                : installed
-                  ? "Google Antigravity installed but not signed in"
-                  : "Google Antigravity (agy) not installed",
+                : installed && agySessionLost()
+                  ? "Google Antigravity sign-in ended or was revoked: sign in again"
+                  : installed
+                    ? "Google Antigravity installed but not signed in"
+                    : "Google Antigravity (agy) not installed",
           }),
     };
   },
